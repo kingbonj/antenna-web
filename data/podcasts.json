@@ -1,0 +1,37 @@
+[
+  {
+    "title": "Linux After Dark",
+    "url": "https://linuxafterdark.net/feed/podcast",
+    "image": "https://is1-ssl.mzstatic.com/image/thumb/Podcasts126/v4/87/6c/66/876c6671-f58e-d37a-83dc-b2bde97d57a0/mza_15353236103979293823.jpg/600x600bb.jpg",
+    "site": "https://podcasts.apple.com/gb/podcast/linux-after-dark/id1586689622?uo=4",
+    "detail": "The Late Night Linux Family"
+  },
+  {
+    "title": "LINUX Unplugged",
+    "url": "https://feeds.jupiterbroadcasting.com/lup",
+    "image": "https://is1-ssl.mzstatic.com/image/thumb/Podcasts125/v4/ee/92/e7/ee92e7ec-41bf-e302-0fb0-4550fd5c7ae2/mza_1280668358667393986.jpg/600x600bb.jpg",
+    "site": "https://podcasts.apple.com/gb/podcast/linux-unplugged/id687598126?uo=4",
+    "detail": "Jupiter Broadcasting"
+  },
+  {
+    "title": "99% Invisible",
+    "url": "https://feeds.simplecast.com/BqbsxVfO",
+    "image": "https://is1-ssl.mzstatic.com/image/thumb/Podcasts211/v4/79/d0/35/79d035ea-9043-b43e-7380-33cd47bd968b/mza_2606971010425550919.jpg/600x600bb.jpg",
+    "site": "https://podcasts.apple.com/gb/podcast/99-invisible/id394775318?uo=4",
+    "detail": "Roman Mars"
+  },
+  {
+    "title": "Welcome to Night Vale",
+    "url": "https://feeds.simplecast.com/byk9wCEi",
+    "image": "https://is1-ssl.mzstatic.com/image/thumb/Podcasts211/v4/be/28/8d/be288d7f-b604-8fa0-4da6-ad7c331d1680/mza_9522644403683950291.jpg/600x600bb.jpg",
+    "site": "https://podcasts.apple.com/gb/podcast/welcome-to-night-vale/id536258179?uo=4",
+    "detail": "Night Vale Presents"
+  },
+  {
+    "title": "No Such Thing As A Fish",
+    "url": "https://audioboom.com/channels/2399216.rss",
+    "image": "https://is1-ssl.mzstatic.com/image/thumb/Podcasts211/v4/6f/9b/4c/6f9b4c39-3c1a-d7c7-9264-b0ed14579e08/mza_7947053701740283670.png/600x600bb.jpg",
+    "site": "https://podcasts.apple.com/gb/podcast/no-such-thing-as-a-fish/id840986946?uo=4",
+    "detail": "No Such Thing As A Fish"
+  }
+]
