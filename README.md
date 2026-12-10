@@ -54,7 +54,7 @@ python3 -m http.server 8000 --bind 127.0.0.1
 
 Open **http://localhost:8000**. Service workers require an HTTPS origin or localhost. Update the shell cache version in `sw.js` when publishing app changes on GitHub Pages.
 
-Run `scripts/smoke.py --engine chromium` or `scripts/smoke.py --engine webkit` with Python after installing Playwright and the corresponding browser. The tests start their own local server and cover discovery, playback, and offline use.
+Run `scripts/smoke.py --engine chromium` or `scripts/smoke.py --engine webkit` with Python after installing Playwright and the corresponding browser. Both tests exercise playback and check that cached audio can be read without a connection. Chromium also verifies that downloaded audio plays offline. Use `--verify-offline-audio` to require that check in WebKit. The Windows WebKit test build can read the cached audio bytes but returned a media error while decoding them offline. Safari on macOS has yet to be tested for offline podcast playback.
 
 ## License and credits
 

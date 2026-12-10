@@ -31,7 +31,9 @@ export async function downloadEpisode(episode, onProgress) {
   if (!size) throw new Error("The downloaded episode was empty");
   const blob = new Blob(pieces, {type:response.headers.get("Content-Type") || "audio/mpeg"});
   const cache = await caches.open(downloadCache);
-  await cache.put(cacheKey(episode.id), new Response(blob));
+  await cache.put(cacheKey(episode.id), new Response(blob, {headers:{
+    "Content-Type":blob.type, "Content-Length":String(size), "Accept-Ranges":"bytes",
+  }}));
   onProgress(100);
   return size;
 }
@@ -136,11 +138,16 @@ export class Player {
     if (this.downloaded(track.id)) {
       try {
         const cache = await caches.open(downloadCache);
-        const response = await cache.match(cacheKey(track.id));
+        const address = cacheKey(track.id);
+        const response = await cache.match(address);
         if (response) {
-          const blob = await response.blob();
+          if (navigator.serviceWorker.controller) source = address.href;
+          else {
+            const blob = await response.blob();
+            if (attempt !== this.request) return;
+            source = this.blobUrl = URL.createObjectURL(blob);
+          }
           if (attempt !== this.request) return;
-          source = this.blobUrl = URL.createObjectURL(blob);
         }
       } catch {}
     }

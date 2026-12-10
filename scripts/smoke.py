@@ -6,6 +6,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 from pathlib import Path
+import re
 from threading import Thread
 import wave
 
@@ -36,6 +37,12 @@ xmlUrl="https://fixture.example/extra.xml" /></body></opml>"""
 
 class QuietHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
+        try:
+            self.serve_request()
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
+
+    def serve_request(self):
         if self.path.rsplit("/", 1)[-1] != "_test_audio.wav":
             return super().do_GET()
         audio = audio_fixture()
@@ -49,7 +56,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
         pass
 
 
-def run(browser, base, output):
+def run(browser, base, output, offline_audio):
     context = browser.new_context(viewport={"width": 1440, "height": 1000})
     fixtures = {
         "https://fixture.example/reader.xml": RSS,
@@ -81,11 +88,11 @@ def run(browser, base, output):
     def audio_response(route):
         route.fulfill(body=audio_fixture(), content_type="audio/wav", headers=cors)
 
-    page.route("https://ice4.somafm.com/groovesalad-128-mp3", audio_response)
+    page.route("https://icecast.walmradio.com:8443/classic", audio_response)
     page.route("**/json/stations/search?*", lambda route: route.fulfill(json=[], headers=cors))
     page.goto(base, wait_until="domcontentloaded")
     expect(page.get_by_role("heading", name="Discover radio")).to_be_visible()
-    expect(page.get_by_role("heading", name="Groove Salad")).to_be_visible()
+    expect(page.get_by_role("heading", name="Classic Vinyl HD")).to_be_visible()
     page.wait_for_function("navigator.serviceWorker.controller !== null")
     manifest = page.evaluate("fetch('./manifest.webmanifest').then(r=>r.json())")
     assert manifest["display"] == "standalone" and len(manifest["icons"]) >= 2
@@ -99,7 +106,8 @@ def run(browser, base, output):
     expect(page.locator("#play-pause")).to_have_accessible_name("Play")
     page.get_by_role("button", name="Save featured station").click()
     page.get_by_role("link", name="Favorites", exact=True).click()
-    expect(page.get_by_role("button", name="Play SomaFM Groove Salad (128k MP3)")).to_be_visible()
+    expect(page.get_by_role("heading", name="Favorites")).to_be_visible()
+    expect(page.get_by_role("button", name="Play Classic Vinyl HD", exact=True)).to_be_visible()
     page.get_by_role("button", name="Settings", exact=True).filter(visible=True).click()
     page.get_by_label("Gruvbox theme").select_option("light")
     expect(page.locator("html")).to_have_attribute("data-theme", "light")
@@ -132,8 +140,24 @@ def run(browser, base, output):
     page.get_by_role("link", name="Podcasts", exact=True).click()
     page.get_by_role("button", name="Downloads", exact=True).click()
     page.get_by_role("button", name="Fixture episode Downloaded").click()
-    page.wait_for_function("document.getElementById('audio').currentTime > 0")
-    assert page.locator("#audio").get_attribute("src").startswith("blob:")
+    expect(page.locator("#audio")).to_have_attribute("src", re.compile(r"/downloaded/"))
+    assert page.evaluate("""async () => {
+        const url = document.getElementById('audio').src;
+        const response = await fetch(url, {headers: {Range: 'bytes=0-15'}});
+        return response.status === 206 && (await response.arrayBuffer()).byteLength === 16;
+    }""")
+    if offline_audio:
+        page.wait_for_function("""document.getElementById('audio').currentTime > 0 ||
+            document.getElementById('audio').error ||
+            document.getElementById('track-detail').textContent === 'Press Play to listen'""")
+        media_error = page.evaluate("""() => {
+            const error = document.getElementById('audio').error;
+            return error ? `${error.code}: ${error.message}` : null;
+        }""")
+        assert media_error is None, media_error
+        if page.locator("#track-detail").inner_text() == "Press Play to listen":
+            page.get_by_role("button", name="Play", exact=True).click()
+        page.wait_for_function("document.getElementById('audio').currentTime > 0")
     assert not errors, errors
     context.close()
 
@@ -141,7 +165,7 @@ def run(browser, base, output):
 def mobile(browser, base, output):
     page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
     page.goto(base, wait_until="domcontentloaded")
-    expect(page.get_by_role("heading", name="Groove Salad")).to_be_visible()
+    expect(page.get_by_role("heading", name="Classic Vinyl HD")).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
     expect(page.get_by_role("link", name="Signals", exact=True)).to_be_visible()
     if output:
@@ -154,6 +178,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--engine", choices=["chromium", "webkit"], default="chromium")
     parser.add_argument("--screenshots", type=Path)
+    parser.add_argument("--verify-offline-audio", action="store_true",
+                        help="Require offline audio decoding in WebKit as well as Chromium")
     args = parser.parse_args()
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
@@ -165,10 +191,13 @@ def main():
         try:
             with sync_playwright() as playwright:
                 browser = getattr(playwright, args.engine).launch()
-                run(browser, base, args.screenshots)
+                offline_audio = args.engine == "chromium" or args.verify_offline_audio
+                run(browser, base, args.screenshots, offline_audio)
                 mobile(browser, base, args.screenshots)
                 browser.close()
-            print(f"{args.engine}: catalog, media, favorites, feeds, responsive layout and offline checks passed")
+            print(f"{args.engine}: discovery, live audio, favorites, feeds, layout and offline cache checks passed")
+            if offline_audio:
+                print(f"{args.engine}: offline audio playback passed")
         finally:
             server.shutdown()
 

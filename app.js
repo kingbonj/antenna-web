@@ -285,17 +285,16 @@ function radioPage() {
 
   const selected = Boolean(query || genre || showAll);
   if (!selected) {
-    const featured = stations.find((item) => /groove salad.*mp3/i.test(item.title)) || stations[0];
+    const featured = stations.find((item) => item.title === "Classic Vinyl HD") || stations[0];
     if (featured) {
       const hero = element("section", "hero");
-      const art = image(asset("ambient"), asset("ambient"));
+      const art = image(asset("jazz"), asset("radio"));
       const copy = element("div", "hero-copy");
-      const title = /groove salad/i.test(featured.title) ? "Groove Salad" : featured.title;
-      const subtitle = /groove salad/i.test(featured.title) ? "SomaFM · Downtempo and ambient grooves" : featured.detail;
+      const subtitle = featured.title === "Classic Vinyl HD" ? "WALM Radio · Jazz, swing and classic hits" : featured.detail;
       const controls = element("div", "hero-actions");
       controls.append(button("Play station", () => player.select(featured, stations), {symbol:"play", className:"button primary"}),
         action("star", isFavorite(featured) ? "Remove featured station from favorites" : "Save featured station", () => toggleFavorite(featured), {pressed:isFavorite(featured)}));
-      copy.append(element("p","hero-label","Featured station"), element("h2","",title), element("p","hero-sub",subtitle), controls);
+      copy.append(element("p","hero-label","Featured station"), element("h2","",featured.title), element("p","hero-sub",subtitle), controls);
       hero.append(art, copy);
       page.append(hero);
     }
