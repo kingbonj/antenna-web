@@ -785,7 +785,7 @@ def featured_catalogue_search(browser, base):
     def archive(route):
         number = parse_qs(urlsplit(route.request.url).query)["page"][0]
         route.fulfill(headers=cors, json={"response": {"numFound": 25, "docs": [
-            {"identifier": f"remote-series-{number}", "title": f"Remote Theatre {number}"},
+            {"identifier": f"remote-series-{number}", "title": f"Remote Dragnet {number}"},
         ]}})
 
     page.route("https://archive.org/advancedsearch.php?*", archive)
@@ -813,10 +813,11 @@ def featured_catalogue_search(browser, base):
 
     page.get_by_role("link", name="Old Time Radio", exact=True).click()
     change.click()
-    search.fill("Remote Theatre")
-    expect(picker.locator(".feature-option").filter(has_text="Remote Theatre 1")).to_be_visible()
+    search.fill("Dragnet")
+    expect(picker.locator(".feature-option").filter(has_text="Remote Dragnet 1")).to_be_visible()
     picker.get_by_role("button", name="Load more results", exact=True).click()
-    choose("Remote Theatre 2")
+    expect(picker.locator(".feature-option").filter(has_text="Remote Dragnet 2")).to_be_focused()
+    choose("Remote Dragnet 2")
 
     page.get_by_role("link", name="Signals", exact=True).click()
     page.get_by_role("button", name="Discover feeds", exact=True).click()

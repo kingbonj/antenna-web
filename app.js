@@ -399,9 +399,10 @@ function chooseFeatured(key, items, remember, active, searchOnline) {
   let pending;
   let timer;
   const more = button("Show more items", () => {
+    if (pending) return;
     if (shown < matchingItems().length) {
       limit += pageSize;
-      showChoices(true);
+      showChoices(document.activeElement === more);
     } else if (hasMore || failed) {
       void searchCatalogue(search.value.trim(), page + 1);
     }
@@ -425,7 +426,7 @@ function chooseFeatured(key, items, remember, active, searchOnline) {
   }
   function showChoices(focusNew = false) {
     const results = matchingItems();
-    const previous = shown;
+    const previousIds = focusNew ? new Set([...choices.children].map((control) => control.dataset.featureId)) : null;
     const focusedId = choices.contains(document.activeElement) && document.activeElement.dataset.featureId;
     const buttons = results.slice(0, limit).map((item) => {
       const select = button(item.title, () => commit(item), {className:"feature-option", pressed:featureId(item) === featureId(active)});
@@ -441,12 +442,13 @@ function chooseFeatured(key, items, remember, active, searchOnline) {
       !shown ? (searchOnline && search.value.trim().length < 2 ? "Enter at least two characters to search online." : "No matching items.") : "";
     status.textContent = message;
     status.hidden = !message;
-    more.hidden = shown === results.length && !hasMore && !failed;
-    more.disabled = Boolean(pending);
+    more.hidden = shown === results.length && !hasMore && !failed && !(pending && document.activeElement === more);
+    more.setAttribute("aria-disabled", String(Boolean(pending)));
     more.lastElementChild.textContent = shown < results.length ? "Show more items" : failed ? "Retry online search" : "Load more results";
-    if (focusNew) (buttons[previous] || (!more.hidden && more) || search).focus();
+    if (focusNew) (buttons.find((control) => !previousIds.has(control.dataset.featureId)) || (!more.hidden && more) || search).focus();
   }
   async function searchCatalogue(term, nextPage, ticket = new AbortController()) {
+    const requestedMore = document.activeElement === more;
     pending = ticket;
     failed = false;
     showChoices();
@@ -461,7 +463,7 @@ function chooseFeatured(key, items, remember, active, searchOnline) {
       failed = true;
     }
     pending = null;
-    showChoices(nextPage > 1);
+    showChoices(requestedMore && document.activeElement === more);
   }
   function updateChoices() {
     clearTimeout(timer);

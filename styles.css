@@ -265,6 +265,7 @@ dialog::backdrop{background:#150f0bcc}
 .feature-option small{color:var(--muted)}
 .feature-option:hover,.feature-option[aria-pressed=true]{background:var(--raised);border-color:var(--edge)}
 .feature-picker > .status-line,.feature-picker > .button{margin-top:9px}
+.feature-picker > .button[aria-disabled=true]{opacity:.55;cursor:wait}
 .genre-picker{display:grid;gap:13px}
 .genre-options{display:flex;flex-wrap:wrap;align-content:start;gap:8px;max-height:48vh;overflow:auto;padding:5px}
 @media(max-width:1170px){.station-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
