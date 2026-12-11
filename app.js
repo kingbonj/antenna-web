@@ -1,13 +1,14 @@
-import {button, element, icon, image} from "./ui.js?v=7";
+import {button, element, icon, image} from "./ui.js?v=8";
 import {bannerArtwork, cacheUncontrolledArtwork} from "./artwork.js?v=1";
+import {historyLimit, playbackHistory} from "./history.mjs?v=1";
 import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres, hasStationGenre,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=9";
-import {Player, formatTime} from "./player.js?v=17";
+import {Player, formatTime} from "./player.js?v=18";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
   fetchEpisode, saveEpisode, eraseEpisode, openDownloadFolder} from "./offline.js?v=2";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
-import {notificationPermission, requestNotifications, sendNotification} from "./notifications.js?v=1";
+import {notificationPermission, requestNotifications, sendNotification} from "./notifications.js?v=2";
 import {chipPlayerSource, chipFeatured, searchChips, decodeChip} from "./chiptunes.js?v=4";
 
 const node = (id) => document.getElementById(id);
@@ -16,11 +17,12 @@ const input = node("query");
 const dialog = node("dialog");
 const standaloneMode = matchMedia("(display-mode: standalone)");
 const routes = {stations:"Stations", favorites:"Favorites", podcasts:"Podcasts", otr:"Old Time Radio", chipplayer:"Chipplayer",
-  signals:"Signals", settings:"Settings"};
-const defaultViews = {stations:"tiles", favorites:"tiles", podcasts:"list", otr:"list", chipplayer:"list", signals:"list"};
+  signals:"Signals", history:"History", settings:"Settings"};
+const defaultViews = {stations:"tiles", favorites:"tiles", podcasts:"list", otr:"list", chipplayer:"list", signals:"list", history:"list"};
 const searchLabels = {stations:"Search stations or genres", favorites:"Search favorites", podcasts:"Search podcasts",
-  otr:"Search the radio archive", chipplayer:"Search music, games or artists", signals:"Search RSS feeds"};
+  otr:"Search the radio archive", chipplayer:"Search music, games or artists", signals:"Search RSS feeds", history:"Search playback history"};
 const defaultSignalDays = 7;
+const stationNotificationDelay = 7200;
 const millisecondsPerDay = 86400000;
 const feedFreshness = 300000;
 const quickGenres = ["Jazz","Chill","Rock","Electronic","Classical","Talk"]
@@ -42,7 +44,7 @@ function signalDays(value) {
 
 const library = {
   favorites:Array.isArray(stored.favorites) ? stored.favorites : [],
-  recent:Array.isArray(stored.recent) ? stored.recent : [],
+  history:playbackHistory(stored),
   follows:Array.isArray(stored.follows) ? stored.follows : [],
   saved:Array.isArray(stored.saved) ? stored.saved : [],
   downloads:currentDownloads(Array.isArray(stored.downloads) ? stored.downloads : []),
@@ -87,6 +89,7 @@ let onlineController;
 let detailController;
 let deferredInstall;
 let toastTimer;
+let radioNotificationTimer;
 const downloading = new Set();
 const removingDownloads = new Set();
 let clearingDownloads = false;
@@ -96,7 +99,8 @@ const workerRegistration = navigator.serviceWorker?.register("./sw.js", {updateV
 
 function save({featureKey, artworkKey, favorites = false, history = false} = {}) {
   try {
-    const current = restore();
+    const {recent, ...current} = restore();
+    library.history = playbackHistory({...current, recent});
     if (!favorites && Array.isArray(current.favorites)) library.favorites = current.favorites;
     const featured = {...current.settings?.featured};
     if (featureKey) {
@@ -118,6 +122,43 @@ function save({featureKey, artworkKey, favorites = false, history = false} = {})
   } catch {
     toast("Browser storage is full or unavailable.");
   }
+}
+
+function changePlaybackHistory(update) {
+  try {
+    const {recent, ...current} = restore();
+    const history = update(playbackHistory({...current, recent}));
+    if (!history) return false;
+    localStorage.setItem(storageKey, JSON.stringify({...library, ...current, history}));
+    library.history = history;
+    if (route === "history") render();
+    return true;
+  } catch {
+    toast("Couldn’t update playback history.");
+    return false;
+  }
+}
+
+function recordPlayback(track, song, firstStationEntry) {
+  const {text, images, body, ...record} = track;
+  const id = firstStationEntry || crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+  const entry = {id, track:record, song, playedAt:Date.now()};
+  changePlaybackHistory((history) => {
+    if (firstStationEntry) {
+      const previous = history.find((item) => item.id === firstStationEntry);
+      return previous ? history.map((item) => item === previous ? {...entry, playedAt:previous.playedAt} : item) : null;
+    }
+    return [entry, ...history].slice(0, historyLimit);
+  });
+  clearTimeout(radioNotificationTimer);
+  const details = song ? [song.artist, track.title] : [track.detail];
+  const notify = () => void notifyDesktop(song?.title || track.title, ["Now playing", ...details].filter(Boolean).join(" · "), "now-playing");
+  if (track.kind === "radio" && !song) {
+    if (notificationsEnabled()) radioNotificationTimer = setTimeout(() => {
+      if (player.track?.id === track.id && !player.audio.paused) notify();
+    }, stationNotificationDelay);
+  } else notify();
+  return entry.id;
 }
 
 function toast(message) {
@@ -167,11 +208,9 @@ const player = new Player({
   volume:Math.max(0,Math.min(1,Number(library.settings.volume) || 0)),
   changed:updateNowPlaying, notify:toast, downloaded:(id) => library.downloads.find((item) => item.id === id),
   copy:(track) => copyLink(itemLink(track)), favorite:(track) => toggleFavorite(track),
-  remember:({track, volume}) => {
-    if (track?.kind === "radio") {
-      library.recent = [track, ...library.recent.filter((entry) => entry.id !== track.id)].slice(0, 16);
-    }
-    if (volume != null) library.settings.volume = volume;
+  played:recordPlayback,
+  remember:(volume) => {
+    library.settings.volume = volume;
     save();
   },
 });
@@ -885,11 +924,44 @@ function radioPage() {
   shelf.append(heading("Popular stations", button("See all", () => { showAll = true; updateSearch(); }, {symbol:"arrow",className:"button small"})));
   shelf.append(popular.length ? stationGrid(popular, true) : blank("The station directory couldn’t load."));
   page.append(shelf);
-  if (library.recent.length) {
+  const recentStations = distinct(library.history.map(({track}) => track).filter((track) => track.kind === "radio"), (track) => track.id).slice(0, 6);
+  if (recentStations.length) {
     const recent = element("section","shelf");
-    recent.append(heading("Recently played"), stationGrid(library.recent.slice(0, 6), true));
+    recent.append(heading("Recently played"), stationGrid(recentStations, true));
     page.append(recent);
   }
+  return page;
+}
+
+function historyPage() {
+  const page = document.createDocumentFragment();
+  const clear = button("Clear history", () => {
+    const confirm = button("Clear history", () => {
+      dialog.close();
+      if (changePlaybackHistory(() => [])) {
+        main.focus({preventScroll:true});
+        toast("Playback history cleared");
+      }
+    }, {symbol:"remove",className:"button primary"});
+    openDialog("Clear playback history?", element("p", "", "Remove all plays from your history."), [confirm]);
+  }, {symbol:"remove",className:"button small outlined"});
+  clear.id = "history-clear";
+  clear.disabled = library.history.length === 0;
+  page.append(header("History", clear));
+  const entries = library.history.filter(({track, song}) => matches({...track, title:song?.title || track.title,
+    topic:[song?.artist, track.title, track.detail].filter(Boolean).join(" ")}, query));
+  const clock = new Intl.DateTimeFormat(undefined, {dateStyle:"medium",timeStyle:"short"});
+  page.append(listOf(visibleResults(entries).map(({id, track, song, playedAt}) => {
+    const category = track.kind === "radio" ? "Live radio" : track.kind === "chip" ? "Chiptune" : track.otr ? "Old Time Radio" : "Podcast";
+    const date = new Date(playedAt);
+    const info = [song?.artist, song ? track.title : track.detail, category,
+      playedAt != null && Number.isFinite(date.valueOf()) ? clock.format(date) : null].filter(Boolean).join(" · ");
+    const row = resultRow({...track, id, title:song?.title || track.title}, info, () => player.select(track),
+      [copyAction(track)], track.art || asset("general_headphones"));
+    if (song) row.firstElementChild.setAttribute("aria-description", `Tunes to ${track.title}.`);
+    return row;
+  }), query.trim() ? "No plays match this search." : "Tracks and episodes you play will appear here."));
+  appendLoadMore(page, entries.length);
   return page;
 }
 
@@ -1383,14 +1455,16 @@ function render() {
     if (tab.dataset.nav === route) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
   });
-  const focusedControl = document.activeElement?.closest(".filters, .view-switch, #results-more, #timeline-refresh") && document.activeElement.id;
+  const focusedControl = document.activeElement?.closest(".filters, .view-switch, #results-more, #timeline-refresh, #history-clear") && document.activeElement.id;
   const focusedDownload = document.activeElement?.dataset.downloadId;
   const focusedFavorite = document.activeElement?.dataset.favoriteId;
   const focusedTab = document.activeElement?.dataset.sectionTab;
   const focusedArticle = document.activeElement?.dataset.articleId;
   const focusedArtwork = document.activeElement?.dataset.bannerArtwork;
+  const focusedHistoryEntry = route === "history" && document.activeElement?.dataset.resultId;
   const previousResults = focusedControl === "results-more" ? new Set([...main.querySelectorAll("[data-result-id]")].map((item) => item.dataset.resultId)) : null;
   const body = route === "settings" ? settingsPage() :
+    route === "history" ? historyPage() :
     route === "chipplayer" ? chipplayerPage() :
     route === "otr" ? otrPage() :
     detail || article ? detailPage() :
@@ -1413,6 +1487,10 @@ function render() {
   }
   else if (focusedTab) main.querySelector(`[data-section-tab="${focusedTab}"]`)?.focus({preventScroll:true});
   else if (focusedArtwork) main.querySelector(`[data-banner-artwork="${focusedArtwork}"]`)?.focus({preventScroll:true});
+  else if (focusedHistoryEntry) {
+    const control = [...main.querySelectorAll("[data-result-id]")].find((item) => item.dataset.resultId === focusedHistoryEntry);
+    (control || main).focus({preventScroll:true});
+  }
   else if (focusedArticle) {
     const control = [...main.querySelectorAll("[data-article-id]")].find((item) => item.dataset.articleId === focusedArticle);
     control?.focus({preventScroll:true});
@@ -1766,7 +1844,7 @@ function notificationsSettings() {
   const label = element("label", "settings-relay");
   const copy = element("span");
   copy.append(element("strong", "", "Desktop notifications"),
-    element("span", "", "Show system notifications for completed downloads and app updates."));
+    element("span", "", "Show what’s playing when tracks change, as well as completed downloads and app updates."));
   label.append(enabled, copy);
   const status = element("p", "settings-feedback");
   status.setAttribute("role", "status");
@@ -2086,15 +2164,18 @@ window.addEventListener("storage", (event) => {
     const favorites = Array.isArray(current.favorites) ? current.favorites : [];
     const featured = {...current.settings?.featured};
     const artwork = {...current.settings?.artwork};
+    const history = playbackHistory(current);
     const days = signalDays(current.settings?.signalDays);
     const historyChanged = days !== library.settings.signalDays;
     const changed = JSON.stringify(favorites) !== JSON.stringify(library.favorites) ||
       JSON.stringify(featured) !== JSON.stringify(library.settings.featured) || JSON.stringify(artwork) !== JSON.stringify(library.settings.artwork);
+    const historyChangedInLibrary = JSON.stringify(history) !== JSON.stringify(library.history);
     library.favorites = favorites;
     library.settings.featured = featured;
     library.settings.artwork = artwork;
+    library.history = history;
     if (historyChanged) updateArticleHistory(days);
-    if (changed || historyChanged) render();
+    if (changed || historyChanged || historyChangedInLibrary && ["history", "stations"].includes(route)) render();
     if (historyChanged) {
       if (onTimeline()) void refreshTimeline();
       else refreshFeedHistory();

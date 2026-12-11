@@ -9,8 +9,8 @@
   <link rel="icon" href="./assets/icon-192.png?v=2">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./styles.css?v=18">
-  <script type="module" src="./app.js?v=27"></script>
+  <link rel="stylesheet" href="./styles.css?v=19">
+  <script type="module" src="./app.js?v=28"></script>
 </head>
 <body>
   <a class="skip" href="#content">Skip to content</a>
@@ -25,6 +25,7 @@
       <a href="#signals" data-nav="signals" data-icon="signals">Signals</a>
     </nav>
     <div class="sidebar-bottom">
+      <a href="#history" data-nav="history" data-icon="history">History</a>
       <a href="#settings" id="settings" data-nav="settings" data-icon="settings">Settings</a>
       <span class="connection"><i></i><span id="connection-label">Online</span></span>
     </div>
@@ -40,6 +41,7 @@
       </form>
       <button type="button" id="install" class="button outlined" data-icon="download" aria-label="Install app" hidden><span>Install app</span></button>
       <button type="button" id="fullscreen" class="icon-button" data-icon="fullscreen" aria-label="Enter fullscreen" title="Enter fullscreen" hidden></button>
+      <a href="#history" class="icon-button mobile-history" data-nav="history" data-icon="history" aria-label="History" title="History"></a>
       <a href="#settings" id="mobile-settings" class="icon-button mobile-settings" data-nav="settings" data-icon="settings" aria-label="Settings"></a>
     </header>
     <main id="content" tabindex="-1" aria-busy="true"></main>

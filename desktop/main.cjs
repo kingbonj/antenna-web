@@ -73,6 +73,11 @@ async function importLibrary() {
     }
     combined[name] = [...unique.values()];
   }
+  if (Array.isArray(library.history) || Array.isArray(existing.history)) {
+    const {mergePlaybackHistory} = await import("../history.mjs");
+    combined.history = mergePlaybackHistory(existing, library);
+    delete combined.recent;
+  }
   // Browser downloads remain in Chrome. Desktop downloads already present are retained.
   combined.downloads = existing.downloads || [];
   const defaults = {theme:"dark", accent:"amber", volume:0.8, relay:false};

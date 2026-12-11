@@ -14,6 +14,6 @@ export async function sendNotification(registration, {title, body, tag}) {
   if (window.antennaDesktop) return window.antennaDesktop.notify({title, body, tag});
   const worker = await registration;
   if (!worker) return false;
-  await worker.showNotification(title, {body, tag, icon:new URL("./assets/icon-192.png?v=2", location.href).href});
+  await worker.showNotification(title, {body, tag, renotify:tag === "now-playing", icon:new URL("./assets/icon-192.png?v=2", location.href).href});
   return true;
 }

@@ -816,6 +816,9 @@ def chipplayer(browser, base, offline_audio):
     assert page.evaluate("caches.open('antenna-web-downloads-v1').then(cache => cache.keys()).then(keys => keys.length)") == 0
     page.get_by_role("button", name="Favorites", exact=True).click()
     expect(page.get_by_role("button", name=re.compile(r"^(?:Play|Pause) Working Tune$"))).to_be_visible()
+    page.get_by_role("link", name="History", exact=True).click()
+    expect(page.locator(".result-title").first).to_have_text("Working Tune")
+    expect(page.locator(".result-detail").first).to_contain_text("Chiptune")
     page.close()
 
 
@@ -1052,6 +1055,21 @@ def desktop_notifications(browser, base):
         notices.forEach((notice) => notice.close());
         return sent;
     }""")
+    page.route("https://icecast.walmradio.com:8443/classic", lambda route:
+        route.fulfill(body=audio_fixture(), content_type="audio/wav"))
+    page.route("https://icecast.walmradio.com:8443/status-json.xsl", lambda route: route.fulfill(
+        headers={"Access-Control-Allow-Origin": "*"}, json={"icestats": {"source": {
+            "listenurl": "https://icecast.walmradio.com:8443/classic", "title": "A live radio song", "artist": "Radio artist",
+        }}}
+    ))
+    page.get_by_role("link", name="Stations", exact=True).click()
+    page.get_by_role("button", name="Play station", exact=True).click()
+    page.wait_for_function("""async () => {
+        const worker = await navigator.serviceWorker.ready;
+        const notices = await worker.getNotifications({tag:'now-playing'});
+        return notices.some(({title, body}) => title === 'A live radio song' && body.includes('Radio artist') && body.includes('Classic Vinyl HD'));
+    }""")
+    page.get_by_role("link", name="Settings", exact=True).click()
     enabled.uncheck()
     expect(test).to_be_disabled()
     context.close()
@@ -1062,6 +1080,123 @@ def desktop_notifications(browser, base):
     expect(desktop.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
     expect(desktop.locator("#install")).to_be_hidden()
     desktop.close()
+
+
+def playback_history(browser, base):
+    context = browser.new_context(viewport={"width": 320, "height": 720}, is_mobile=True, has_touch=True)
+    page = context.new_page()
+    page.clock.install()
+    legacy = {"recent": [{"kind": "radio", "id": "legacy-station", "url": "https://fixture.example/legacy.mp3", "title": "Legacy station"}]}
+    page.add_init_script(f"""if (!localStorage.getItem('antenna-library-v1')) {{
+        localStorage.setItem('antenna-library-v1', {json.dumps(json.dumps(legacy))});
+        localStorage.setItem('antenna-desktop-notifications', 'on');
+    }}
+    window.trackNotices = [];
+    window.antennaDesktop = {{notify: async (detail) => {{ window.trackNotices.push(detail); return true; }}}};
+    """)
+    cors = {"Access-Control-Allow-Origin": "*"}
+    podcast = "https://fixture.example/history.xml"
+    root_station = "https://icecast.walmradio.com:8443"
+    feed = "<rss version='2.0'><channel><title>History Podcast</title>" + "".join(
+        f"<item><title>{title}</title><guid>{index}</guid><enclosure url='https://fixture.example/history-{index}.wav' type='audio/wav'/></item>"
+        for index, title in enumerate(("Episode One", "Episode Two", "Broken episode"))
+    ) + "</channel></rss>"
+    page.route(podcast, lambda route: route.fulfill(headers=cors, content_type="application/rss+xml", body=feed))
+    for suffix in ("history-0.wav", "history-1.wav"):
+        page.route(f"https://fixture.example/{suffix}", lambda route:
+            route.fulfill(headers=cors, body=audio_fixture(), content_type="audio/wav"))
+    page.route("https://fixture.example/history-2.wav", lambda route: route.fulfill(status=404, headers=cors))
+    page.route(f"{root_station}/classic", lambda route: route.fulfill(body=audio_fixture(), content_type="audio/wav"))
+    radio_title = ["Song One"]
+    page.route(f"{root_station}/status-json.xsl", lambda route: route.fulfill(headers=cors, json={"icestats": {"source": [
+        {"listenurl": f"{root_station}/other", "title": "Wrong station"},
+        {"listenurl": f"http://{urlsplit(root_station).netloc}/classic", "title": radio_title[0], "artist": "Fixture Artist"},
+    ]}}))
+
+    page.goto(f"{base}?{urlencode({'feed': podcast})}#podcasts", wait_until="domcontentloaded")
+    page.locator(".result-main").filter(has_text="Episode One").click()
+    page.wait_for_function("trackNotices.length === 1")
+    page.get_by_role("button", name="Next", exact=True).click()
+    page.wait_for_function("trackNotices.length === 2")
+    assert page.evaluate("trackNotices.map(({title}) => title)") == ["Episode One", "Episode Two"]
+    assert "History Podcast" in page.evaluate("trackNotices[1].body")
+    page.locator("#play-pause").click()
+    page.locator("#play-pause").click()
+    page.wait_for_function("!document.querySelector('audio').paused")
+    page.locator(".result-main").filter(has_text="Broken episode").click()
+    expect(page.locator("#track-detail")).to_have_text("Audio unavailable")
+    assert page.evaluate("trackNotices.length") == 2
+
+    history = page.get_by_role("link", name="History", exact=True)
+    history.click()
+    rows = page.locator(".result-list .result-title")
+    expect(rows).to_have_text(["Episode Two", "Episode One", "Legacy station"])
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    page.locator(".result-main").filter(has_text="Episode One").click()
+    page.wait_for_function("trackNotices.length === 3 && Number.isFinite(document.querySelector('audio').duration)")
+    page.evaluate("""() => { const audio = document.querySelector('audio'); audio.currentTime = audio.duration - 0.05; }""")
+    page.wait_for_function("document.querySelector('audio').ended")
+    page.locator("#play-pause").click()
+    page.wait_for_function("trackNotices.length === 4")
+    page.get_by_role("link", name="Stations", exact=True).click()
+    page.get_by_role("button", name="Play station", exact=True).click()
+    page.wait_for_function("trackNotices.at(-1)?.title === 'Song One'")
+    radio_title[0] = "Song Two"
+    page.clock.fast_forward(31000)
+    page.wait_for_function("trackNotices.at(-1)?.title === 'Song Two'")
+    assert page.evaluate("trackNotices.map(({title}) => title)") == ["Episode One", "Episode Two", "Episode One", "Episode One", "Song One", "Song Two"]
+    assert "Fixture Artist" in page.evaluate("trackNotices.at(-1).body")
+    history.click()
+    expect(rows).to_have_text(["Song Two", "Song One", "Episode One", "Episode One", "Episode Two", "Episode One", "Legacy station"])
+    page.get_by_role("button", name="Clear history", exact=True).click()
+    page.get_by_role("dialog", name="Clear playback history?").get_by_role("button", name="Clear history", exact=True).click()
+    expect(page.get_by_text("Tracks and episodes you play will appear here.")).to_be_visible()
+    page.reload(wait_until="domcontentloaded")
+    expect(rows).to_have_count(0)
+    expect(page.get_by_role("button", name="Clear history", exact=True)).to_be_disabled()
+    page.get_by_role("link", name="Stations", exact=True).click()
+    expect(page.get_by_role("heading", name="Recently played", exact=True)).to_have_count(0)
+    context.close()
+
+
+def icy_metadata(browser, base):
+    page = browser.new_page()
+    page.goto(base, wait_until="domcontentloaded")
+    result = page.evaluate("""async () => {
+        const {radioSongReader} = await import('./radio-metadata.js?v=1');
+        const calls = [];
+        let emptyMount = false;
+        window.fetch = async (url, options) => {
+            calls.push([String(url), options.headers?.['Icy-MetaData']]);
+            if (String(url).endsWith('status-json.xsl')) return emptyMount ?
+                Response.json({icestats:{source:{listenurl:'https://radio.example/live'}}}) : new Response(null, {status:404});
+            const text = new TextEncoder().encode("StreamTitle='Artist - First Song';StreamUrl='';");
+            const blocks = Math.ceil(text.length / 16);
+            const metadata = new Uint8Array(blocks * 16);
+            metadata.set(text);
+            return new Response(new ReadableStream({start(controller) {
+                controller.enqueue(new Uint8Array(8));
+                controller.enqueue(Uint8Array.of(blocks));
+                controller.enqueue(metadata.subarray(0, 3));
+                controller.enqueue(metadata.subarray(3));
+                controller.close();
+            }}), {headers:{'icy-metaint':'8'}});
+        };
+        const read = radioSongReader('https://radio.example/live');
+        const signal = new AbortController().signal;
+        const first = await read(signal);
+        const next = await read(signal);
+        emptyMount = true;
+        return {first, next, afterEmpty:await radioSongReader('https://radio.example/live')(signal), calls};
+    }""")
+    assert result == {
+        "first": {"title": "Artist - First Song", "artist": ""},
+        "next": {"title": "Artist - First Song", "artist": ""},
+        "afterEmpty": {"title": "Artist - First Song", "artist": ""},
+        "calls": [["https://radio.example/status-json.xsl", None], ["https://radio.example/live", "1"], ["https://radio.example/live", "1"],
+                  ["https://radio.example/status-json.xsl", None], ["https://radio.example/live", "1"]],
+    }
+    page.close()
 
 
 def settings_updates(browser, root):
@@ -1206,6 +1341,8 @@ def main():
                     copy_links(browser, base)
                     settings_updates(browser, root)
                     desktop_notifications(browser, base)
+                    playback_history(browser, base)
+                    icy_metadata(browser, base)
                 browser.close()
             print(f"{args.engine}: discovery, genre search, live audio, stream recovery, favorites, feeds, fullscreen, list and tile views and offline cache checks passed")
             print(f"{args.engine}: Old Time Radio search, numbered episodes, favorites, artwork and offline downloads passed")
@@ -1214,6 +1351,7 @@ def main():
                 print("chromium: station and player clipboard checks passed")
                 print("chromium: settings preferences, offline catalogue, and independent library and app updates passed")
                 print("chromium: native notification opt-in and desktop install control checks passed")
+                print("chromium: track-change notifications, live radio metadata and playback history checks passed")
             if offline_audio:
                 print(f"{args.engine}: offline audio playback passed")
         finally:
