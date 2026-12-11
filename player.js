@@ -1,47 +1,10 @@
-import {icon} from "./ui.js";
+import {icon} from "./ui.js?v=6";
+import {stationStreams, stationWebsite} from "./sources.js?v=8";
+import {decodeChip} from "./chiptunes.js?v=3";
+import {offlineEpisode} from "./offline.js?v=2";
 
-export const downloadCache = "antenna-web-downloads-v1";
-const maxDownload = 120 * 1024 * 1024;
-const cacheKey = (id) => new URL(`./downloaded/${encodeURIComponent(id)}`, location.href);
+const stationStartTimeout = 10000;
 const el = (id) => document.getElementById(id);
-
-export async function downloadEpisode(episode, onProgress) {
-  const response = await fetch(episode.url, {credentials:"omit", signal:AbortSignal.timeout(15 * 60 * 1000)});
-  if (!response.ok || !response.body) throw new Error("Download unavailable");
-  const total = Number(response.headers.get("Content-Length"));
-  if (total > maxDownload) throw new Error("This episode exceeds the 120 MB offline limit");
-  const reader = response.body.getReader();
-  const pieces = [];
-  let size = 0;
-  let lastPercent = -1;
-  try {
-    while (true) {
-      const {value, done} = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > maxDownload) throw new Error("This episode exceeds the 120 MB offline limit");
-      pieces.push(value);
-      const percent = !total ? null : Math.min(99, Math.floor(100 * size / total));
-      if (lastPercent !== percent) onProgress(percent);
-      lastPercent = percent;
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-  if (!size) throw new Error("The downloaded episode was empty");
-  const blob = new Blob(pieces, {type:response.headers.get("Content-Type") || "audio/mpeg"});
-  const cache = await caches.open(downloadCache);
-  await cache.put(cacheKey(episode.id), new Response(blob, {headers:{
-    "Content-Type":blob.type, "Content-Length":String(size), "Accept-Ranges":"bytes",
-  }}));
-  onProgress(100);
-  return size;
-}
-
-export async function eraseEpisode(id) {
-  const cache = await caches.open(downloadCache);
-  await cache.delete(cacheKey(id));
-}
 
 export function formatTime(seconds) {
   if (!Number.isFinite(seconds)) return "0:00";
@@ -51,7 +14,7 @@ export function formatTime(seconds) {
 }
 
 export class Player {
-  constructor({volume, changed, notify, downloaded, share, favorite, remember}) {
+  constructor({volume, changed, notify, downloaded, copy, favorite, remember}) {
     this.audio = el("audio");
     this.audio.volume = volume;
     this.changed = changed;
@@ -61,41 +24,51 @@ export class Player {
     this.track = null;
     this.queue = [];
     this.request = 0;
+    this.pauseCount = 0;
     this.blobUrl = "";
+    this.radioStart = null;
+    this.radioSource = "";
+    this.pendingChip = null;
     this.playButton = el("play-pause");
-    this.favoriteButton = el("player-favorite");
+    this.stationLink = el("station-website");
     el("volume").value = volume;
-    el("volume").addEventListener("input", (event) => {
-      this.audio.volume = Number(event.target.value);
-      this.audio.muted = false;
-      remember({volume:this.audio.volume});
-    });
+    el("volume").addEventListener("input", (event) => this.setVolume(Number(event.target.value)));
     el("mute").addEventListener("click", () => {
       this.audio.muted = !this.audio.muted;
-      const name = this.audio.muted ? "Unmute" : "Mute";
-      el("mute").replaceChildren(icon(this.audio.muted ? "mute" : "volume"));
-      el("mute").setAttribute("aria-label", name);
+      this.updateMute();
     });
     this.playButton.addEventListener("click", () => this.toggle());
     el("previous").addEventListener("click", () => this.skip(-1));
     el("next").addEventListener("click", () => this.skip(1));
-    el("share-track").addEventListener("click", () => this.track && share(this.track));
-    this.favoriteButton.addEventListener("click", () => this.track?.kind === "radio" && favorite(this.track));
+    el("copy-track").addEventListener("click", () => this.track && copy(this.track));
+    el("player-favorite").addEventListener("click", (event) => {
+      if (this.track && !event.currentTarget.hidden) favorite(this.track);
+    });
     el("position").addEventListener("input", (event) => this.seek(Number(event.target.value)));
     for (const event of ["play","pause","ended","playing"]) this.audio.addEventListener(event, () => this.updateControls());
     for (const event of ["durationchange","timeupdate","loadedmetadata"]) this.audio.addEventListener(event, () => this.updateTime());
-    this.audio.addEventListener("waiting", () => { if (!this.audio.paused) this.status("Buffering…"); });
-    this.audio.addEventListener("playing", () => this.status(this.track?.detail));
-    this.audio.addEventListener("ended", () => { if (this.track?.kind === "episode" && this.queue.length > 1) this.skip(1); });
+    this.audio.addEventListener("waiting", () => { if (!this.radioStart && !this.audio.paused) this.status("Buffering…"); });
+    this.audio.addEventListener("playing", () => this.status(this.track?.limited ? `${this.track.detail} · 6-minute preview` : this.track?.detail));
+    this.audio.addEventListener("ended", () => {
+      if (!this.seekable || this.queue.length < 2) return;
+      if (this.pendingChip) this.pendingChip.advanceOnFailure = true;
+      else this.skip(1);
+    });
     this.audio.addEventListener("error", () => {
-      if (!this.track || !this.audio.getAttribute("src")) return;
-      this.status("Audio unavailable");
+      if (!this.track || !this.audio.error || this.radioStart) return;
+      if (this.track.kind === "radio") {
+        this.audio.pause();
+        this.radioSource = "";
+        this.stationUnavailable();
+      } else {
+        this.status("Audio unavailable");
+      }
       this.updateControls();
     });
     const session = navigator.mediaSession;
     if (session) {
       const actions = {
-        play: () => this.resume(), pause: () => this.audio.pause(), stop: () => this.audio.pause(),
+        play: () => this.resume(), pause: () => this.pause(), stop: () => this.pause(),
         previoustrack: () => this.skip(-1), nexttrack: () => this.skip(1),
         seekto: ({seekTime}) => this.seek(seekTime), seekbackward: ({seekOffset}) => this.seek(this.audio.currentTime - (seekOffset || 10)),
         seekforward: ({seekOffset}) => this.seek(this.audio.currentTime + (seekOffset || 10)),
@@ -106,10 +79,78 @@ export class Player {
     }
   }
 
+  get playing() {
+    return Boolean(this.radioStart) || !this.audio.paused;
+  }
+
+  get seekable() {
+    return this.track?.kind === "episode" || this.track?.kind === "chip";
+  }
+
+  setVolume(volume) {
+    this.audio.volume = volume;
+    this.audio.muted = false;
+    el("volume").value = volume;
+    this.remember({volume});
+    this.updateMute();
+  }
+
+  updateMute() {
+    const control = el("mute");
+    control.replaceChildren(icon(this.audio.muted ? "mute" : "volume"));
+    control.setAttribute("aria-label", this.audio.muted ? "Unmute" : "Mute");
+  }
+
   async select(track, queue = [track]) {
     if (!track.url) return;
-    if (this.track?.id === track.id && this.audio.getAttribute("src")) return this.toggle();
+    const cancelled = this.pendingChip?.track.id === track.id;
+    const advanceOnFailure = this.pendingChip?.advanceOnFailure;
+    this.cancelChip();
+    if (cancelled) return;
+    if (this.track?.id === track.id) {
+      if (this.playing) return this.pause();
+      if (this.audio.getAttribute("src") && this.track.url === track.url && this.track.alternateUrl === track.alternateUrl) {
+        this.track = {...track, limited:this.track.limited};
+        this.queue = queue.filter((item) => item.url);
+        return this.toggle();
+      }
+    }
+    const saved = this.downloaded(track.id);
+    let source;
+    let blob;
+    if (track.kind === "chip") {
+      const update = {track, advanceOnFailure, controller:new AbortController()};
+      this.pendingChip = update;
+      this.updateControls();
+      try {
+        const offline = saved && await offlineEpisode(track.id).catch(() => null);
+        if (this.pendingChip !== update) return;
+        if (offline) {
+          source = offline.url;
+          blob = offline.blob;
+          track = {...track, limited:saved.limited};
+        } else if (navigator.onLine) {
+          const decoded = await decodeChip(track, update.controller.signal);
+          blob = decoded.audio;
+          track = {...track, limited:decoded.limited};
+        } else {
+          this.notify(saved ? "This download couldn’t be opened. Try downloading it again when connected." : "Download this track while online to play it offline.");
+        }
+      }
+      catch {
+        if (!update.controller.signal.aborted) this.notify("This tune couldn’t play. Try its link on chiptune.app.");
+      }
+      if (this.pendingChip !== update) return;
+      this.pendingChip = null;
+      if (!source && !blob) {
+        this.updateControls();
+        if (update.advanceOnFailure && this.audio.ended) return this.skip(1);
+        return;
+      }
+    }
     const attempt = ++this.request;
+    this.radioStart = null;
+    this.radioSource = "";
     this.queue = queue.filter((item) => item.url);
     this.track = track;
     this.audio.pause();
@@ -125,44 +166,100 @@ export class Player {
       el("player-art").onerror = null;
       el("player-art").src = track.art || "./assets/radio.webp";
     };
-    this.favoriteButton.hidden = track.kind !== "radio";
     this.status("Connecting…");
     this.updateControls();
     if (navigator.mediaSession && window.MediaMetadata) {
       navigator.mediaSession.metadata = new MediaMetadata({
         title:track.title, artist:track.detail || "Antenna",
-        artwork:[{src:new URL(track.image || track.art || "./assets/icon-512.png", location.href).href}],
+        artwork:[{src:new URL(track.image || track.art || "./assets/icon-512.png?v=2", location.href).href}],
       });
     }
-    let source = track.url;
-    if (this.downloaded(track.id)) {
+    if (track.kind === "radio") return this.resume(attempt);
+    const pauseCount = this.pauseCount;
+    source = blob ? (this.blobUrl = URL.createObjectURL(blob)) : source || track.url;
+    if (track.kind === "episode" && saved) {
+      let offline;
       try {
-        const cache = await caches.open(downloadCache);
-        const address = cacheKey(track.id);
-        const response = await cache.match(address);
-        if (response) {
-          if (navigator.serviceWorker.controller) source = address.href;
-          else {
-            const blob = await response.blob();
-            if (attempt !== this.request) return;
-            source = this.blobUrl = URL.createObjectURL(blob);
-          }
-          if (attempt !== this.request) return;
-        }
+        offline = await offlineEpisode(track.id);
       } catch {}
+      if (attempt !== this.request) return;
+      if (offline?.url) source = offline.url;
+      else if (offline?.blob) source = this.blobUrl = URL.createObjectURL(offline.blob);
+      else if (!navigator.onLine) {
+        this.status("Offline file unavailable");
+        this.notify("This offline file couldn’t be opened. Download the episode again when connected.");
+        return;
+      }
     }
     if (attempt !== this.request) return;
     this.audio.src = source;
     this.remember({track});
-    await this.resume(attempt);
+    if (pauseCount === this.pauseCount) await this.resume(attempt);
+    else this.status(track.detail);
   }
 
   status(text) {
     el("track-detail").textContent = text || "Antenna";
+    this.stationLink.hidden = true;
+  }
+
+  stationUnavailable() {
+    this.status(navigator.onLine ? "Stream unavailable" : "You’re offline");
+    const website = stationWebsite(this.track);
+    if (!website) return;
+    this.stationLink.href = website.url;
+    this.stationLink.textContent = website.label;
+    this.stationLink.hidden = false;
+  }
+
+  async startRadio() {
+    if (this.playing) return;
+    const startup = {};
+    this.radioStart = startup;
+    const sources = [...new Set([this.radioSource, ...stationStreams(this.track)].filter(Boolean))];
+    this.updateControls();
+    try {
+      for (const [index, source] of sources.entries()) {
+        this.status(index ? "Trying another stream…" : "Connecting…");
+        if (this.audio.src !== source || this.audio.error) this.audio.src = source;
+        let timer;
+        try {
+          const deadline = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("Stream timed out")), stationStartTimeout);
+          });
+          await Promise.race([this.audio.play(), deadline]);
+          if (this.radioStart === startup && this.radioSource !== source) {
+            this.radioSource = source;
+            this.remember({track:this.track});
+          }
+          return;
+        } catch (error) {
+          if (this.radioStart !== startup || error.name === "AbortError") return;
+          if (error.name === "NotAllowedError") {
+            this.status("Press Play to listen");
+            return;
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      this.audio.pause();
+      this.audio.removeAttribute("src");
+      this.audio.load();
+      this.radioSource = "";
+      this.stationUnavailable();
+    } finally {
+      if (this.radioStart === startup) {
+        this.radioStart = null;
+        this.updateControls();
+      }
+    }
   }
 
   async resume(attempt = this.request) {
-    if (!this.track || !this.audio.getAttribute("src")) return;
+    if (attempt !== this.request || !this.track) return;
+    if (this.track.kind === "radio") return this.startRadio();
+    if (!this.audio.getAttribute("src")) return;
     try {
       await this.audio.play();
     } catch (error) {
@@ -178,11 +275,28 @@ export class Player {
   }
 
   toggle() {
-    if (this.audio.paused) {
-      if (this.audio.error) this.audio.load();
-      return this.resume();
-    }
+    if (this.playing) return this.pause();
+    if (this.track?.kind !== "radio" && this.audio.error) this.audio.load();
+    return this.resume();
+  }
+
+  pause() {
+    this.pauseCount++;
+    this.cancelChip();
     this.audio.pause();
+    if (!this.radioStart) return;
+    this.radioStart = null;
+    this.audio.removeAttribute("src");
+    this.audio.load();
+    this.status(this.track.detail);
+    this.updateControls();
+  }
+
+  cancelChip() {
+    if (!this.pendingChip) return;
+    this.pendingChip.controller.abort();
+    this.pendingChip = null;
+    this.updateControls();
   }
 
   skip(direction) {
@@ -193,26 +307,26 @@ export class Player {
   }
 
   seek(seconds) {
-    if (this.track?.kind === "episode" && Number.isFinite(this.audio.duration) && Number.isFinite(seconds)) {
+    if (this.seekable && Number.isFinite(this.audio.duration) && Number.isFinite(seconds)) {
       this.audio.currentTime = Math.min(this.audio.duration, Math.max(0, seconds));
     }
   }
 
   updateControls() {
-    const playing = !this.audio.paused;
+    const playing = this.playing;
     this.playButton.replaceChildren(icon(playing ? "pause" : "play"));
     this.playButton.setAttribute("aria-label", playing ? "Pause" : "Play");
     this.playButton.disabled = !this.track;
-    el("share-track").disabled = !this.track;
+    el("copy-track").disabled = !this.track;
     el("next").disabled = el("previous").disabled = this.queue.length < 2;
     if (navigator.mediaSession) navigator.mediaSession.playbackState = playing ? "playing" : this.track ? "paused" : "none";
     this.updateTime();
-    this.changed(this.track, playing);
+    this.changed(this.track, playing, this.pendingChip?.track);
   }
 
   updateTime() {
     const length = this.audio.duration;
-    const available = this.track?.kind === "episode" && Number.isFinite(length) && length > 0;
+    const available = this.seekable && Number.isFinite(length) && length > 0;
     el("seek-bar").hidden = !available;
     if (!available) return;
     el("position").max = length;

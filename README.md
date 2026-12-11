@@ -1,6 +1,6 @@
 # Antenna for the web
 
-Antenna is an installable internet radio, podcast, and RSS player from Nebletech Industries. It runs as a website and as a Progressive Web App. It requires no account, API key, desktop installer, or app store.
+Antenna is an installable app for internet radio, podcasts, Old Time Radio, chiptunes and RSS from Nebletech Industries. It runs as a website and as a Progressive Web App. It requires no account, API key, desktop installer, or app store.
 
 **[Open Antenna](https://kingbonj.github.io/antenna-web/)**
 
@@ -16,19 +16,33 @@ Open Antenna once while connected. Use **Install app** in the header or the brow
 
 You can use Antenna in a normal browser tab too. Chrome and Edge recognize the manifest and start Antenna in a standalone window after installation. Menu labels can vary by browser version. [Browser installation guide](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Installing)
 
+### Linux desktop launcher
+
+On x86-64 Linux, start the local Antenna server on port 8000, then run `python3 scripts/install-desktop.py` using Python 3.11 or newer and `unzip`. Open **Antenna Desktop** from the applications menu. The installer verifies the Electron release checksum and installs the runtime for your user account.
+
+Minimising Antenna Desktop hides its window in the system tray and continues playback. Use **Show Antenna** or reopen the launcher to restore the same window. The window’s close button and **Quit Antenna** in the tray both exit the app. Antenna Desktop keeps its library in a separate profile from the Chrome PWA.
+
 ## Listen and read
 
-- **Stations** plays compatible HTTPS radio streams. Search Radio Browser, filter by genre, add a private HTTPS stream by URL, and save stations to Favorites. Previous and Next wrap around the current station list.
-- **Podcasts** searches Apple Podcasts and accepts RSS URLs. Subscribe to a series, play or share episodes, and download audio when the publisher allows browser downloads. The player supports seeking and uses the browser's media controls where available.
-- **Signals** searches the bundled feed directory. **Find more online** adds English-language results from Feedrule. Follow RSS, Atom and JSON Feed publishers, preview and share articles, open the original page, or save a plain-text copy for offline reading.
-- **Settings** includes Gruvbox light and dark themes, accent colours, and the optional RSS2JSON feed relay.
-- The app, bundled directories and saved items can load offline after the first successful visit. Live radio and online discovery use an internet connection.
+- **Stations** plays compatible HTTPS radio streams. Search Radio Browser by station name or genre. Use **More genres** to find filters including Soundtracks and Video game music, and keep the filter active while you search. Add a private HTTPS stream by URL, and save stations to Favorites. Previous and Next wrap around the current station list. If a stream fails, Antenna tries the station’s other address when one is listed and offers a link to the station’s website or official player when available.
+- **Podcasts** searches Apple Podcasts and accepts RSS URLs. Subscribe to a series, play or share episodes, and download audio when the host allows the download. The player supports seeking and uses the browser's media controls where available.
+- **OTR** searches titles in the Internet Archive’s Old Time Radio collection, including releases prepared by the Old Time Radio Researchers. Series are listed by episode number where the archive identifies one. Star a series or recording to add it to the tab’s **Favorites**. Download individual recordings to play them offline. [Internet Archive Old Time Radio](https://archive.org/details/oldtimeradio) · [Old Time Radio Researchers](https://www.otrr.org/)
+- **Chipplayer** searches the Chip Player JS catalogue in Antenna’s list and tile views. Star tracks to add them to **Favorites**, or download tracks that Antenna can play for offline listening. Downloads save the same audio as the in-app player, including its six-minute limit for long tracks. The source link offers additional subtunes, longer tracks and formats such as MIDI, GBA and N64. [chiptune.app](https://chiptune.app/)
+- **Signals** opens to **All feeds**, a newest-first timeline from the RSS, Atom and JSON Feed publishers you follow. The article reader uses the available tab width and shows images supplied by the feed. **Discover feeds** searches the bundled directory, and **Find more online** adds English-language results from Feedrule. You can share articles, open the original page, or save the text for offline reading.
+- **Settings** has Gruvbox themes, accent colours, the optional RSS2JSON feed relay, and version, licence and credits information. **Check for app updates** checks the current hosting address and offers to reload when a new build is ready. **Check for library updates** refreshes the station, podcast and RSS directories from the same address. Antenna keeps the refreshed library across app updates.
+- **Downloads** in Podcasts, OTR and Chipplayer lists saved audio for offline playback. Use the trash icon beside a download to remove its file, or use **Delete all downloads** in Settings. Antenna Desktop saves audio files in the Antenna folder inside your system Downloads folder. Open it from Settings. The browser app uses browser storage for offline audio.
+- Enable **Desktop notifications** under Settings to receive system alerts for completed downloads and app updates. Use **Send test notification** to check delivery. The web app asks for browser permission before sending notifications.
+- Use the view buttons beside each library page heading to switch between a list and tiles. Antenna remembers the choice separately for Stations, Favorites, Podcasts, OTR, Chipplayer and Signals.
+- Select **Change** on a featured banner to choose another item for that section, or **Feature a result** while searching. Antenna remembers the selection locally. **Use default** restores the original selection for that section.
+- Use the fullscreen button or **Ctrl+Shift+F** to hide the browser and window controls. Press Escape to leave fullscreen.
+- Use **Copy link** on a station, podcast, feed, episode or article to copy its address. On a local checkout, directory station links open the hosted Antenna app, and private stream and feed links use the source address.
+- The app, bundled directories and saved items can load offline after the first successful visit. Live radio, OTR recordings and online discovery use an internet connection.
 
 ## Browser compatibility and privacy
 
-The web port uses the browser's audio formats and HTTPS rules. Some stations use playlists or formats your browser cannot play. Podcast downloads require the audio host to allow cross-origin reads. If an RSS publisher blocks direct requests, you can choose **Try with feed relay** or enable it in Settings. The relay receives the feed URL and may return a shorter list of recent items. [Radio Browser](https://docs.radio-browser.info/) · [Apple Podcasts Search API](https://performance-partners.apple.com/search-api) · [Feedrule](https://feedrule.github.io/indexer/) · [RSS2JSON](https://rss2json.com/docs)
+The web port uses the browser's audio formats and HTTPS rules. Some stations use playlists or formats your browser cannot play. Podcast downloads require the audio host to allow cross-origin reads. If an RSS publisher blocks direct requests, choose **Use relay for this feed** to allow the relay for that subscription, or enable it for all feeds in Settings. The relay receives the feed URL and may return a shorter list of recent items. [Radio Browser](https://docs.radio-browser.info/) · [Apple Podcasts Search API](https://performance-partners.apple.com/search-api) · [Feedrule](https://feedrule.github.io/indexer/) · [RSS2JSON](https://rss2json.com/docs)
 
-Favorites, subscriptions, settings, and downloads are stored in the browser profile or installed app's storage. Removing site data clears that library. Online station and podcast searches go to their respective providers. Feedrule lookups request public index files from GitHub. Choosing a stream, opening a feed, or displaying artwork contacts its host.
+Favorites, subscriptions, settings, and downloads are stored in the browser profile or installed app's storage. Removing site data clears that library. Online station and podcast searches go to their respective providers. OTR catalogue searches, cover images and audio requests go to the Internet Archive. Opening Chipplayer connects to chiptune.app. Feedrule lookups request public index files from GitHub. Choosing a stream, opening a feed, or displaying artwork contacts its host.
 
 The Android app remains available in its own repository. Android-specific YouTube audio and offline downloads, DLNA and MPD receivers, alarms, and home-screen widgets are outside this browser release. [Antenna for Android](https://github.com/kingbonj/antenna)
 
@@ -52,7 +66,7 @@ cd antenna-web
 python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
-Open **http://localhost:8000**. Service workers require an HTTPS origin or localhost. Update the shell cache version in `sw.js` when publishing app changes on GitHub Pages.
+Open **http://localhost:8000**. Service workers require an HTTPS origin or localhost. For each new app build, update the `app.js` version in `index.html` and `sw.js` and increment the shell cache version in `sw.js`. Directory files can be published independently for the library check to pick up.
 
 Run `scripts/smoke.py --engine chromium` or `scripts/smoke.py --engine webkit` with Python after installing Playwright and the corresponding browser. Both tests exercise playback and check that cached audio can be read without a connection. Chromium also verifies that downloaded audio plays offline. Use `--verify-offline-audio` to require that check in WebKit. The Windows WebKit test build can read the cached audio bytes but returned a media error while decoding them offline. Safari on macOS has yet to be tested for offline podcast playback.
 

@@ -1,19 +1,41 @@
 const cachePrefix = "antenna-web-shell-";
-const shell = cachePrefix + "v2";
+const shell = cachePrefix + "v28";
 const downloads = "antenna-web-downloads-v1";
 const downloadDirectory = new URL("./downloaded/", self.registration.scope).href;
+const appEntry = "./app.js?v=22";
 const resources = [
-  "./index.html", "./styles.css", "./app.js", "./ui.js", "./player.js", "./sources.js", "./manifest.webmanifest",
+  "./index.html", "./styles.css?v=14", appEntry, "./updates.js?v=2", "./notifications.js?v=1", "./offline.js?v=2",
+  "./ui.js?v=6", "./player.js?v=15", "./sources.js?v=8", "./chiptunes.js?v=3", "./chip-worker.js?v=2", "./manifest.webmanifest",
   "./data/stations.json", "./data/feeds.json", "./data/podcasts.json",
-  "./assets/icon-192.png", "./assets/icon-512.png", "./assets/icon-maskable.png", "./assets/apple-touch-icon.png",
+  "./assets/icon-192.png?v=2", "./assets/icon-512.png?v=2", "./assets/icon-maskable.png", "./assets/apple-touch-icon.png",
   "./assets/dm-sans.ttf", "./assets/instrument-serif.ttf",
   ...["general_tower","general_signal","general_vinyl","ambient","jazz","electronic","rock","classical",
-    "country","radio","pop","talk","general_headphones","soul","hiphop"].map((kind) => `./assets/${kind}.webp`),
+    "country","radio","pop","talk","general_headphones","soul","hiphop","chip-featured","otr-featured","podcast-featured",
+    "signals-featured"].map((kind) => `./assets/${kind}.webp`),
 ];
 const urls = new Set(resources.map((resource) => new URL(resource, self.registration.scope).href));
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(shell).then((cache) => cache.addAll(resources)).then(() => self.skipWaiting()));
+  const requests = resources.map((url) => new Request(url, {cache:"reload"}));
+  event.waitUntil(caches.open(shell).then((cache) => cache.addAll(requests)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data === "app-build") event.ports[0]?.postMessage(new URL(appEntry, self.location.href).searchParams.get("v"));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const scope = new URL(self.registration.scope);
+    const windows = await self.clients.matchAll({type:"window", includeUncontrolled:true});
+    const client = windows.find(({url}) => {
+      const location = new URL(url);
+      return location.origin === scope.origin && [scope.pathname, `${scope.pathname}index.html`].includes(location.pathname);
+    });
+    if (client) await client.focus();
+    else await self.clients.openWindow(scope.href);
+  })());
 });
 
 self.addEventListener("activate", (event) => {

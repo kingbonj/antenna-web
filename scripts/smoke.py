@@ -7,7 +7,10 @@ import io
 import json
 from pathlib import Path
 import re
+from shutil import copytree, ignore_patterns
+from tempfile import TemporaryDirectory
 from threading import Thread
+from urllib.parse import parse_qs, urlencode, urlsplit
 import wave
 
 from playwright.sync_api import expect, sync_playwright
@@ -19,6 +22,17 @@ def audio_fixture():
         output.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
         output.writeframes(bytes(8000 * 2 * 20))
     return buffer.getvalue()
+
+
+def module_fixture():
+    header = bytearray(1084)
+    header[:12] = b"Antenna Test"
+    header[42:50] = bytes([0, 32, 0, 64, 0, 0, 0, 32])
+    header[950] = 1
+    header[1080:] = b"M.K."
+    pattern = bytearray(1024)
+    pattern[0:4] = bytes([1, 172, 16, 0])
+    return bytes(header + pattern + bytes([96] * 32 + [160] * 32))
 
 
 RSS = """<rss version="2.0"><channel><title>Test publisher</title><item>
@@ -54,6 +68,10 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
     def log_message(self, format, *args):
         pass
+
+
+def layout_button(page, label):
+    return page.get_by_role("group", name="View layout").get_by_role("button", name=label)
 
 
 def run(browser, base, output, offline_audio):
@@ -99,26 +117,41 @@ def run(browser, base, output, offline_audio):
     if output:
         page.wait_for_timeout(350)
         page.screenshot(path=str(output / "antenna-web-desktop.png"), animations="disabled")
+    expect(layout_button(page, "Tile view")).to_have_attribute("aria-pressed", "true")
     page.get_by_role("button", name="Play station").click()
     expect(page.locator("#play-pause")).to_have_accessible_name("Pause")
     page.wait_for_function("document.getElementById('audio').currentTime > 0")
-    page.locator("#play-pause").click()
+    layout_button(page, "List view").click()
+    expect(layout_button(page, "List view")).to_be_focused()
+    expect(page.locator(".station-grid .card-play").first).to_have_css("display", "flex")
+    expect(page.locator("#play-pause")).to_have_accessible_name("Pause")
+    page.get_by_role("button", name="Pause Classic Vinyl HD", exact=True).click()
     expect(page.locator("#play-pause")).to_have_accessible_name("Play")
     page.get_by_role("button", name="Save featured station").click()
     page.get_by_role("link", name="Favorites", exact=True).click()
     expect(page.get_by_role("heading", name="Favorites")).to_be_visible()
+    expect(layout_button(page, "Tile view")).to_have_attribute("aria-pressed", "true")
+    layout_button(page, "List view").click()
+    expect(page.locator(".station-grid .card-play").first).to_have_css("display", "flex")
     expect(page.get_by_role("button", name="Play Classic Vinyl HD", exact=True)).to_be_visible()
-    page.get_by_role("button", name="Settings", exact=True).filter(visible=True).click()
+    page.get_by_role("link", name="Settings", exact=True).filter(visible=True).click()
+    expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
     page.get_by_label("Gruvbox theme").select_option("light")
     expect(page.locator("html")).to_have_attribute("data-theme", "light")
-    page.get_by_role("button", name="Close", exact=True).click()
     page.get_by_role("link", name="Podcasts", exact=True).click()
+    expect(layout_button(page, "List view")).to_have_attribute("aria-pressed", "true")
+    layout_button(page, "Tile view").click()
     page.get_by_role("searchbox", name="Search podcasts").fill("Fixture")
     page.get_by_role("button", name="Fixture podcast Fixture producer", exact=True).click()
     page.get_by_role("button", name="Subscribe", exact=True).click()
+    expect(page.locator(".result-list")).to_have_css("display", "grid")
     page.get_by_role("button", name="Download Fixture episode").click()
     expect(page.get_by_role("button", name="Remove download of Fixture episode")).to_be_visible()
     page.get_by_role("link", name="Signals", exact=True).click()
+    expect(page.get_by_role("button", name="All feeds", exact=True)).to_have_attribute("aria-pressed", "true")
+    expect(layout_button(page, "List view")).to_have_attribute("aria-pressed", "true")
+    layout_button(page, "Tile view").click()
+    page.get_by_role("button", name="Discover feeds", exact=True).click()
     page.get_by_role("searchbox", name="Search RSS feeds").fill("retro gaming")
     expect(page.get_by_role("button", name="Retro Dodo", exact=False).first).to_be_visible()
     page.get_by_role("button", name="Find more online").click()
@@ -128,6 +161,7 @@ def run(browser, base, output, offline_audio):
     page.get_by_label("RSS feed URL").fill("https://fixture.example/reader.xml")
     page.get_by_role("button", name="Preview feed").click()
     page.get_by_role("button", name="Follow", exact=True).click()
+    expect(page.locator(".result-list")).to_have_css("display", "grid")
     page.get_by_role("button", name="First fixture article Test publisher").click()
     assert page.locator(".article-text").inner_text() == "First paragraph.\n\nSecond paragraph."
     page.get_by_role("button", name="Save offline").click()
@@ -135,11 +169,34 @@ def run(browser, base, output, offline_audio):
     page.reload(wait_until="domcontentloaded")
     expect(page.locator("html")).to_have_attribute("data-theme", "light")
     page.get_by_role("button", name="Saved articles").click()
+    expect(layout_button(page, "Tile view")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".result-list")).to_have_css("display", "grid")
     page.get_by_role("button", name="First fixture article Test publisher").click()
     expect(page.get_by_role("heading", name="First fixture article")).to_be_visible()
     page.get_by_role("link", name="Podcasts", exact=True).click()
     page.get_by_role("button", name="Downloads", exact=True).click()
+    expect(layout_button(page, "Tile view")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".result-list")).to_have_css("display", "grid")
+    if offline_audio:
+        page.evaluate("""() => {
+            const match = Cache.prototype.match;
+            Cache.prototype.match = function(key, ...args) {
+                if (!String(key).includes('/downloaded/')) return match.call(this, key, ...args);
+                Cache.prototype.match = match;
+                return new Promise((resolve) => {
+                    window.releaseDownload = () => resolve(match.call(this, key, ...args));
+                });
+            };
+        }""")
     page.get_by_role("button", name="Fixture episode Downloaded").click()
+    if offline_audio:
+        page.wait_for_function("typeof window.releaseDownload === 'function'")
+        page.get_by_role("link", name="Chipplayer", exact=True).click()
+        expect(page.get_by_role("heading", name="Chipplayer", exact=True)).to_be_visible()
+        expect(page.locator(".player")).to_be_visible()
+        page.get_by_role("link", name="Podcasts", exact=True).click()
+        expect(page.get_by_role("heading", name="Podcasts", exact=True)).to_be_visible()
+        page.evaluate("window.releaseDownload()")
     expect(page.locator("#audio")).to_have_attribute("src", re.compile(r"/downloaded/"))
     assert page.evaluate("""async () => {
         const url = document.getElementById('audio').src;
@@ -158,6 +215,10 @@ def run(browser, base, output, offline_audio):
         if page.locator("#track-detail").inner_text() == "Press Play to listen":
             page.get_by_role("button", name="Play", exact=True).click()
         page.wait_for_function("document.getElementById('audio').currentTime > 0")
+    page.get_by_role("link", name="Favorites", exact=True).click()
+    expect(layout_button(page, "List view")).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("link", name="Stations", exact=True).click()
+    expect(layout_button(page, "List view")).to_have_attribute("aria-pressed", "true")
     assert not errors, errors
     context.close()
 
@@ -168,10 +229,683 @@ def mobile(browser, base, output):
     expect(page.get_by_role("heading", name="Classic Vinyl HD")).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
     expect(page.get_by_role("link", name="Signals", exact=True)).to_be_visible()
+    layout_button(page, "List view").tap()
+    expect(page.locator(".shelf .station-grid").first).to_have_css("grid-auto-flow", "row")
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    layout_button(page, "Tile view").tap()
+    expect(page.locator(".shelf .station-grid").first).to_have_css("grid-auto-flow", "column")
     if output:
         page.wait_for_timeout(300)
         page.screenshot(path=str(output / "antenna-web-mobile.png"), animations="disabled")
     page.close()
+
+
+def radio_discovery(browser, base):
+    context = browser.new_context(viewport={"width": 320, "height": 740}, is_mobile=True, has_touch=True)
+    page = context.new_page()
+    long_genre = "synthwave" * 12
+    cinema = {"name": "Cinema Channel", "tags": "film score", "url_resolved": "https://fixture.example/cinema.mp3"}
+    pixel = {"name": "Pixel Radio", "tags": "synthwave,video game music", "url_resolved": "https://fixture.example/pixel.mp3"}
+    dance = {"name": "Dance Radio", "tags": "synthwave,dance", "url_resolved": "https://fixture.example/dance.mp3"}
+    headers = {"Access-Control-Allow-Origin": "*"}
+
+    def station_search(route):
+        params = parse_qs(urlsplit(route.request.url).query)
+        name = params.get("name", [""])[0].lower()
+        tag = params.get("tag", [""])[0].lower()
+        other_tag = params.get("tagList", [""])[0].lower()
+        stations = [
+            row for row in (cinema, pixel, dance)
+            if name in row["name"].lower() and tag in row["tags"] and other_tag in row["tags"]
+        ]
+        route.fulfill(json=stations, headers=headers)
+
+    page.route("**/json/stations/search?*", station_search)
+    page.route("**/json/tags/synthwave?*", lambda route: route.fulfill(
+        json=[{"name": long_genre, "stationcount": 4}], headers=headers
+    ))
+    page.goto(base, wait_until="domcontentloaded")
+    expect(page.get_by_role("heading", name="Discover radio")).to_be_visible()
+
+    if page.evaluate("document.fullscreenEnabled"):
+        page.get_by_role("button", name="Enter fullscreen").click()
+        page.wait_for_function("document.fullscreenElement === document.documentElement")
+        page.keyboard.press("Control+Shift+F")
+        page.wait_for_function("document.fullscreenElement === null")
+        expect(page.get_by_role("button", name="Enter fullscreen")).to_be_visible()
+        page.keyboard.press("Control+Shift+F")
+        page.wait_for_function("document.fullscreenElement === document.documentElement")
+        page.get_by_role("button", name="Exit fullscreen").click()
+        page.wait_for_function("document.fullscreenElement === null")
+
+    search = page.get_by_role("searchbox", name="Search stations or genres")
+    search.fill("Soundtracks")
+    expect(page.get_by_role("button", name="Play Cinema Channel")).to_be_visible()
+    expect(page.get_by_role("button", name="Play Classic FM Movies")).to_be_visible()
+    expect(page.get_by_role("button", name="Play Pixel Radio")).to_have_count(0)
+    search.fill("")
+
+    more = page.get_by_role("button", name="More genres")
+    more.click()
+    picker = page.get_by_role("dialog", name="Filter by genre")
+    genre_search = picker.get_by_role("searchbox", name="Search genres")
+    expect(genre_search).to_be_focused()
+    genre_search.fill("video game")
+    picker.get_by_role("button", name="Video game music", exact=True).click()
+    expect(more).to_be_focused()
+    expect(page.get_by_role("button", name="Play Rainwave Game")).to_be_visible()
+
+    search.fill("synthwave")
+    expect(page.get_by_role("button", name="Play Pixel Radio")).to_be_visible()
+    expect(page.get_by_role("button", name="Play Dance Radio")).to_have_count(0)
+    search.fill("Rainwave")
+    expect(page.get_by_role("button", name="Play Rainwave Game")).to_be_visible()
+    expect(page.get_by_role("button", name="Play Pixel Radio")).to_have_count(0)
+    search.fill("")
+
+    more.click()
+    genre_search.fill("synthwave")
+    picker.get_by_role("button", name=long_genre).click()
+    expect(page.get_by_role("button", name=long_genre)).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_role("heading", name=long_genre)).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth && innerWidth === 320")
+
+    context.set_offline(True)
+    more.click()
+    genre_search.fill("soundtrack")
+    picker.get_by_role("button", name="Soundtracks", exact=True).click()
+    expect(page.get_by_role("button", name="Play Classic FM Movies")).to_be_visible()
+    expect(page.get_by_role("button", name="Play Klassik Radio Movie")).to_be_visible()
+    context.close()
+
+
+def stream_recovery(browser, base):
+    page = browser.new_page(viewport={"width": 320, "height": 740}, is_mobile=True, has_touch=True)
+    page.clock.install()
+    headers = {"Access-Control-Allow-Origin": "*"}
+    stalled_url = "https://fixture.example/stalled.wav"
+    alternate_url = "https://fixture.example/backup.wav"
+    broken_url = "https://fixture.example/old.wav"
+    old_zeno_url = "https://stream-159.zeno.fm/qb1zvsykm98uv?zt=expired"
+    zeno_url = "https://stream.zeno.fm/qb1zvsykm98uv"
+    live365_url = "https://streaming.live365.com/a35569"
+    station = {"name": "Backup Radio", "url_resolved": stalled_url, "url": alternate_url}
+    refreshed = {"stationuuid": "refresh-station", "name": "Changing Radio", "url_resolved": broken_url}
+    page.route("**/json/stations/search?*", lambda route: route.fulfill(json=[station, refreshed], headers=headers))
+    stalled = []
+    page.route(stalled_url, lambda route: stalled.append(route))
+    for url in (alternate_url, zeno_url):
+        page.route(url, lambda route: route.fulfill(body=audio_fixture(), content_type="audio/wav", headers=headers))
+    page.route(broken_url, lambda route: route.fulfill(status=404))
+    page.route(live365_url, lambda route: route.fulfill(status=401))
+
+    def open_station(url, name):
+        page.goto(f"{base}?{urlencode({'station': url, 'name': name})}#stations", wait_until="domcontentloaded")
+        page.get_by_role("button", name=f"Play {name}", exact=True).click()
+
+    page.goto(base, wait_until="domcontentloaded")
+    expect(page.get_by_role("heading", name="Discover radio", exact=True)).to_be_visible()
+    page.get_by_role("searchbox", name="Search stations or genres").fill("Backup Radio")
+    backup = page.get_by_role("button", name="Play Backup Radio", exact=True)
+    with page.expect_request(stalled_url):
+        backup.click()
+    page.locator("#play-pause").click()
+    expect(backup).to_be_visible()
+    page.clock.fast_forward(11000)
+    expect(page.locator("#audio")).not_to_have_attribute("src", alternate_url)
+    with page.expect_request(stalled_url):
+        backup.click()
+    page.clock.fast_forward(11000)
+    expect(page.locator("#audio")).to_have_attribute("src", alternate_url)
+    page.wait_for_function("document.getElementById('audio').currentTime > 0")
+    assert len(stalled) == 2
+
+    search = page.get_by_role("searchbox", name="Search stations or genres")
+    search.fill("Changing Radio")
+    page.get_by_role("button", name="Play Changing Radio", exact=True).click()
+    expect(page.locator("#track-detail")).to_have_text("Stream unavailable")
+    refreshed["url_resolved"] = alternate_url
+    search.fill("Changing")
+    page.get_by_role("button", name="Play Changing Radio", exact=True).click()
+    expect(page.locator("#audio")).to_have_attribute("src", alternate_url)
+    page.wait_for_function("document.getElementById('audio').currentTime > 0")
+
+    open_station(old_zeno_url, "Saved Zeno stream")
+    expect(page.locator("#audio")).to_have_attribute("src", zeno_url)
+    page.wait_for_function("document.getElementById('audio').currentTime > 0")
+
+    open_station(live365_url, "Terminal Tranquility")
+    expect(page.locator("#track-detail")).to_have_text("Stream unavailable")
+    link = page.get_by_role("link", name="Open Live365", exact=True)
+    expect(link).to_be_visible()
+    expect(link).to_have_attribute("href", "https://live365.com/station/a35569")
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    with page.expect_response(live365_url):
+        page.get_by_role("button", name="Play", exact=True).click()
+    expect(link).to_be_visible()
+    page.close()
+
+
+def old_time_radio(browser, base, offline_audio):
+    page = browser.new_page(viewport={"width": 320, "height": 740}, is_mobile=True, has_touch=True)
+    archive = "https://archive.org"
+    headers = {"Access-Control-Allow-Origin": "*"}
+    first_audio = f"{archive}/download/fixture-otr/Recordings/Z%20Episode%201%20%231.mp3"
+    series = {"identifier": "fixture-otr", "title": "Fixture Radio Theatre"}
+    restricted = {"identifier": "locked-otr", "title": "Restricted Theatre"}
+
+    def search(route):
+        params = parse_qs(urlsplit(route.request.url).query)
+        assert 'collection:oldtimeradio' in params["q"][0] and '"Theatre"' in params["q"][0]
+        docs = [restricted] if params["page"] == ["2"] else [series]
+        route.fulfill(json={"response": {"numFound": 25, "docs": docs}}, headers=headers)
+
+    files = [
+        {"name": "A Episode 10.mp3", "title": "Third Broadcast", "track": "4", "source": "original"},
+        {"name": "M 53-08-21_002 Second.mp3", "title": "Second Broadcast", "track": "2", "source": "original"},
+        {"name": "First_64kb.mp3", "original": "Recordings/Z Episode 1 #1.mp3", "source": "derivative"},
+        {"name": "Recordings/Z Episode 1 #1.mp3", "title": "First Broadcast", "track": "3", "source": "original", "length": "20.0"},
+        {"name": "A 1973-01-01 Revival.mp3", "title": "Revival", "track": "1", "source": "original"},
+        {"name": "Private.mp3", "private": "true"},
+        {"name": "Notes.pdf"},
+    ]
+    page.route(f"{archive}/advancedsearch.php?*", search)
+    page.route(f"{archive}/metadata/fixture-otr", lambda route: route.fulfill(
+        json={"metadata": {"title": series["title"]}, "files": files}, headers=headers
+    ))
+    page.route(f"{archive}/metadata/locked-otr", lambda route: route.fulfill(
+        json={"metadata": {"title": restricted["title"], "access-restricted-item": "true"}, "files": files}, headers=headers
+    ))
+    page.route(f"{archive}/download/fixture-otr/**", lambda route: route.fulfill(
+        body=audio_fixture(), content_type="audio/wav", headers=headers
+    ))
+
+    page.goto(base, wait_until="domcontentloaded")
+    page.get_by_role("link", name="Old Time Radio", exact=True).click()
+    expect(page.get_by_role("link", name="Old Time Radio", exact=True)).to_have_attribute("data-icon", "gramophone")
+    expect(page.get_by_role("heading", name="Old Time Radio", exact=True)).to_be_visible()
+    page.wait_for_function("document.querySelector('.otr-hero img').naturalWidth > 0")
+    expect(page.get_by_role("button", name="Dragnet Crime · OTRR", exact=True)).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+
+    page.get_by_role("searchbox", name="Search the radio archive").fill("Theatre")
+    expect(page.get_by_role("button", name=series["title"], exact=True)).to_be_visible()
+    load_more = page.get_by_role("button", name="Load more results")
+    load_more.focus()
+    load_more.press("Enter")
+    expect(page.get_by_role("button", name=restricted["title"], exact=True)).to_be_focused()
+    page.get_by_role("button", name=f"Add {series['title']} to favorites", exact=True).click()
+    expect(page.get_by_role("button", name=f"Remove {series['title']} from favorites", exact=True)).to_be_focused()
+    page.get_by_role("button", name=series["title"], exact=True).click()
+    expect(page.get_by_role("heading", name="4 recordings", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="Archive item")).to_have_attribute("href", f"{archive}/details/fixture-otr")
+
+    search_in_item = page.get_by_role("searchbox", name="Search within this item")
+    search_in_item.fill("First")
+    expect(page.get_by_role("heading", name="1 recording", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Clear search").click()
+    first = page.get_by_role("button", name="Play First Broadcast", exact=True)
+    expect(page.locator(".playable-result").first).to_contain_text("First Broadcast")
+    expect(page.locator(".result-detail").nth(0)).to_contain_text("Episode 1")
+    expect(page.locator(".result-detail").nth(1)).to_contain_text("Episode 2")
+    expect(page.locator(".result-detail").nth(2)).to_contain_text("Episode 10")
+    expect(page.locator(".playable-result").last).to_contain_text("Revival")
+    page.get_by_role("button", name="Add First Broadcast to favorites", exact=True).click()
+    first.click()
+    expect(page.locator("#audio")).to_have_attribute("src", first_audio)
+    expect(page.get_by_role("button", name="Pause First Broadcast", exact=True)).to_be_visible()
+    expect(page.get_by_role("slider", name="Seek")).to_be_visible()
+    page.wait_for_function("document.getElementById('audio').currentTime > 0")
+    page.get_by_role("button", name="Next", exact=True).click()
+    expect(page.locator("#track-title")).to_have_text("Second Broadcast")
+    page.get_by_role("button", name="Download First Broadcast", exact=True).click()
+    expect(page.get_by_role("button", name="Remove download of First Broadcast", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Download Second Broadcast", exact=True).click()
+    page.get_by_role("button", name="Remove download of Second Broadcast", exact=True).click()
+    expect(page.get_by_role("button", name="Download Second Broadcast", exact=True)).to_be_visible()
+
+    layout_button(page, "Tile view").click()
+    expect(page.locator(".result-list")).to_have_css("display", "grid")
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    page.get_by_role("button", name="Back to Old Time Radio").click()
+    expect(page.get_by_role("searchbox", name="Search the radio archive")).to_have_value("Theatre")
+    page.get_by_role("button", name=restricted["title"], exact=True).click()
+    expect(page.get_by_text("The Internet Archive restricts access to this item.")).to_be_visible()
+    expect(page.locator(".playable-result")).to_have_count(0)
+    page.wait_for_function("navigator.serviceWorker.controller !== null")
+    page.context.set_offline(True)
+    page.reload(wait_until="domcontentloaded")
+    expect(layout_button(page, "Tile view")).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("button", name="Favorites", exact=True).click()
+    expect(page.get_by_role("heading", name="Series", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name=f"Remove {series['title']} from favorites", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Recordings", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Play First Broadcast", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Downloads", exact=True).click()
+    page.get_by_role("button", name="Play First Broadcast", exact=True).click()
+    expect(page.locator("#audio")).to_have_attribute("src", re.compile(r"/downloaded/"))
+    if offline_audio:
+        page.wait_for_function("document.getElementById('audio').currentTime > 0")
+    page.get_by_role("link", name="Settings", exact=True).filter(visible=True).click()
+    page.get_by_role("button", name="Delete all downloads", exact=True).click()
+    confirm = page.get_by_role("dialog", name="Delete all downloads?")
+    confirm.get_by_role("button", name="Delete all downloads", exact=True).click()
+    expect(page.get_by_text("0 episodes saved for offline listening", exact=True)).to_be_visible()
+    assert page.evaluate("caches.open('antenna-web-downloads-v1').then(cache => cache.keys()).then(keys => keys.length)") == 0
+    page.get_by_role("link", name="Old Time Radio", exact=True).click()
+    expect(page.get_by_text("Downloaded radio episodes will appear here.", exact=True)).to_be_visible()
+    page.close()
+
+
+def signals_timeline(browser, base, root):
+    page = browser.new_page(viewport={"width": 1720, "height": 980})
+    feeds = [
+        {"title": "North Wire", "url": "https://signals.example/north.xml", "kind": "feed"},
+        {"title": "South Wire", "url": "https://signals.example/south.xml", "kind": "feed"},
+        {"title": "Unavailable", "url": "https://signals.example/unavailable.xml", "kind": "feed"},
+    ]
+    page.add_init_script(f"if (!localStorage.getItem('antenna-library-v1')) localStorage.setItem('antenna-library-v1', {json.dumps(json.dumps({'follows': feeds}))});")
+    north = """<rss version="2.0"><channel><title>North Wire</title>
+    <item><title>Undated dispatch</title><guid>undated</guid><description>Undated story.</description></item>
+    <item><title>Older illustrated story</title><guid>older</guid><pubDate>Tue, 01 Dec 2026 12:00:00 GMT</pubDate>
+    <link>https://signals.example/articles/story/</link><description><![CDATA[
+    <p>Before the illustration.</p><figure><img data-src="diagram.png" alt="A map of the route" onerror="window.untrustedFeedRan = true"><figcaption>Route caption.</figcaption></figure>
+    <img src="/track.png" width="1" height="1"><script>window.untrustedFeedRan = true</script><p>After the illustration.</p>
+    ]]></description></item></channel></rss>"""
+    south = """<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>South Wire</title>
+    <item><title>Newest dispatch</title><guid>new</guid><pubDate>Wed, 02 Dec 2026 12:00:00 GMT</pubDate>
+    <media:group><media:content medium="image" url="https://signals.example/cover.png"/></media:group>
+    <description><![CDATA[<p>Cover artwork supplied separately.</p><img src="inline.png" alt="Inline artwork">]]></description></item>
+    <item><title>Duplicate of the older story</title><guid>duplicate</guid><pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate>
+    <link>https://signals.example/articles/story/</link><description>Same story.</description></item>
+    </channel></rss>"""
+    atom = """<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://signals.example/magazine/">
+    <title>Atom News</title><entry><id>entry</id><title>Weekly issue</title><link href="one/"/>
+    <content type="html" xml:base="images/">&lt;img src="poster.png" alt="Issue cover"&gt;</content>
+    </entry></feed>"""
+    cors = {"Access-Control-Allow-Origin": "*"}
+    page.route(feeds[0]["url"], lambda route: route.fulfill(body=north, content_type="application/xml", headers=cors))
+    page.route(feeds[1]["url"], lambda route: route.fulfill(body=south, content_type="application/xml", headers=cors))
+    page.route(feeds[2]["url"], lambda route: route.fulfill(status=503, headers=cors))
+    page.route("https://signals.example/atom.xml", lambda route: route.fulfill(body=atom, content_type="application/atom+xml", headers=cors))
+    page.route("https://signals.example/**/*.png", lambda route: route.fulfill(path=root / "assets/icon-192.png", content_type="image/png"))
+    relay_requests = []
+
+    def relay_feed(route):
+        relay_requests.extend(parse_qs(urlsplit(route.request.url).query)["rss_url"])
+        route.fulfill(json={"status": "ok", "feed": {"title": "Unavailable"}, "items": [
+            {"title": "Story from the relay", "guid": "relay", "pubDate": "2026-12-03T12:00:00Z"},
+        ]}, headers=cors)
+
+    page.route("https://api.rss2json.com/v1/api.json?*", relay_feed)
+    page.goto(f"{base}#signals", wait_until="domcontentloaded")
+    expect(page.get_by_role("button", name="All feeds", exact=True)).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_role("status").get_by_text("1 feed couldn’t load.")).to_be_visible()
+    assert not relay_requests
+    stories = page.locator(".timeline-list .result-title")
+    expect(stories).to_have_text(["Newest dispatch", "Older illustrated story", "Undated dispatch"])
+    page.get_by_role("searchbox", name="Search articles", exact=True).fill("South Wire")
+    expect(stories).to_have_text(["Newest dispatch"])
+    page.get_by_role("button", name="Clear search").click()
+    expect(stories).to_have_count(3)
+
+    page.locator(".result-main").filter(has_text="Older illustrated story").click()
+    expect(page.get_by_role("heading", name="Older illustrated story")).to_be_focused()
+    expect(page.locator(".article-image img")).to_have_count(1)
+    image = page.get_by_role("img", name="A map of the route")
+    expect(image).to_have_attribute("src", "https://signals.example/articles/story/diagram.png")
+    page.wait_for_function("document.querySelector('.article-image img').naturalWidth > 1")
+    expect(page.locator(".article-text")).to_have_text(["Before the illustration.", "Route caption.\n\nAfter the illustration."])
+    assert page.evaluate("""() => {
+      const width = document.querySelector('.article').getBoundingClientRect().width;
+      const workspace = document.querySelector('.workspace').getBoundingClientRect().width;
+      return !window.untrustedFeedRan && width > workspace * 0.9 && document.documentElement.scrollWidth === innerWidth;
+    }""")
+    page.get_by_role("button", name="Back to all feeds").click()
+    expect(page.locator(".result-main").filter(has_text="Older illustrated story")).to_be_focused()
+    page.locator(".result-main").filter(has_text="Newest dispatch").click()
+    images = page.locator(".article-image img")
+    expect(images).to_have_count(2)
+    expect(images.first).to_have_attribute("src", "https://signals.example/cover.png")
+    expect(images.last).to_have_attribute("src", "https://signals.example/inline.png")
+    expect(page.locator(".article-text")).to_have_text("Cover artwork supplied separately.")
+
+    entry = page.evaluate("""async () => {
+        const {loadFeed} = await import('./sources.js');
+        const feed = await loadFeed({url:'https://signals.example/atom.xml'});
+        return feed.items[0];
+    }""")
+    assert entry["link"] == "https://signals.example/magazine/one/"
+    assert entry["images"] == [{"url": "https://signals.example/magazine/images/poster.png", "alt": "Issue cover", "offset": 0}]
+
+    page.get_by_role("button", name="Back to all feeds").click()
+    page.get_by_role("button", name="Following", exact=True).click()
+    page.locator(".result-main").filter(has_text="Unavailable").click()
+    page.get_by_role("button", name="Use relay for this feed").click()
+    expect(page.get_by_text("Story from the relay", exact=True)).to_be_visible()
+    page.reload(wait_until="domcontentloaded")
+    expect(stories).to_have_text(["Story from the relay", "Newest dispatch", "Older illustrated story", "Undated dispatch"])
+    assert relay_requests == [feeds[2]["url"], feeds[2]["url"]]
+    page.get_by_role("searchbox", name="Search articles", exact=True).fill("Older illustrated story")
+    page.get_by_role("button", name="Feature a search result", exact=True).click()
+    page.get_by_role("dialog").locator(".feature-option").filter(has_text="Older illustrated story").click()
+    expect(page.locator(".hero h2")).to_have_text("Older illustrated story")
+    page.get_by_role("button", name="Following", exact=True).click()
+    page.locator(".result-main").filter(has_text="North Wire").click()
+    page.get_by_role("button", name="Unfollow", exact=True).click()
+    page.get_by_role("button", name="Back to feeds", exact=True).click()
+    page.get_by_role("button", name="All feeds", exact=True).click()
+    expect(page.locator(".hero h2")).to_have_text("Story from the relay")
+    page.close()
+
+
+def chipplayer(browser, base, offline_audio):
+    page = browser.new_page(viewport={"width": 320, "height": 568}, is_mobile=True, has_touch=True)
+    headers = {"Access-Control-Allow-Origin": "*"}
+    source = "https://gifx.co/music/fixture/"
+    rows = [
+        {"song_id": "fixture1", "file": "Fixtures/Working Tune.mod", "href": source + "valid.mod"},
+        {"song_id": "fixture2", "file": "Fixtures/Broken Tune.mod", "href": source + "broken.mod"},
+        {"song_id": "fixture3", "file": "Fixtures/MIDI Tune.mid", "href": source + "midi.mid"},
+        {"song_id": "fixture4", "file": "Fixtures/Another MIDI Tune.mid", "href": source + "another.mid"},
+    ]
+    page.route("https://chiptune.app/api/search?*", lambda route: route.fulfill(json={"items": rows}, headers=headers))
+    page.route(source + "broken.mod", lambda route: route.fulfill(status=404, headers=headers))
+    held = []
+
+    def module_request(route):
+        held.append(route)
+        if len(held) > 1:
+            route.fulfill(body=module_fixture(), content_type="application/octet-stream", headers=headers)
+
+    page.route(source + "valid.mod", module_request)
+    page.route("https://icecast.walmradio.com:8443/classic", lambda route: route.fulfill(body=audio_fixture(), content_type="audio/wav"))
+    page.goto(base, wait_until="domcontentloaded")
+    expect(page.locator("iframe")).to_have_count(0)
+    page.get_by_role("button", name="Play station", exact=True).click()
+    page.wait_for_function("document.getElementById('audio').currentTime > 0")
+
+    tab = page.get_by_role("link", name="Chipplayer", exact=True)
+    tab.click()
+    expect(tab).to_have_attribute("aria-current", "page")
+    expect(tab).to_have_attribute("data-icon", "controller")
+    expect(page.get_by_role("heading", name="Chipplayer", exact=True)).to_be_visible()
+    page.wait_for_function("document.querySelector('.chip-hero img').naturalWidth > 0")
+    expect(page.get_by_role("link", name="chiptune.app", exact=True)).to_have_attribute("href", "https://chiptune.app/")
+    expect(page.locator(".player")).to_be_visible()
+    expect(page.locator("#play-pause")).to_have_accessible_name("Pause")
+    expect(page.locator("#track-title")).to_have_text("Classic Vinyl HD")
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    expect(page.locator("iframe")).to_have_count(0)
+    page.get_by_role("searchbox", name="Search music, games or artists").fill("Tune")
+    expect(page.get_by_role("link", name="MIDI Tune Fixtures · MID", exact=True)).to_have_attribute("href", "https://chiptune.app/?play=fixture3")
+    expect(page.get_by_role("button", name="Download MIDI Tune", exact=True)).to_have_count(0)
+    for title in ("MIDI Tune", "Another MIDI Tune", "Working Tune"):
+        page.get_by_role("button", name=f"Add {title} to favorites", exact=True).click()
+        expect(page.get_by_role("button", name=f"Remove {title} from favorites", exact=True)).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("button", name="Play Broken Tune", exact=True).click()
+    expect(page.locator("#toast")).to_have_text("This tune couldn’t play. Try its link on chiptune.app.")
+    expect(page.locator("#play-pause")).to_have_accessible_name("Pause")
+    expect(page.locator("#track-title")).to_have_text("Classic Vinyl HD")
+
+    with page.expect_request(source + "valid.mod"):
+        page.get_by_role("button", name="Play Working Tune", exact=True).click()
+    expect(page.get_by_role("button", name="Cancel loading Working Tune", exact=True)).to_be_visible()
+    expect(page.locator("#track-title")).to_have_text("Classic Vinyl HD")
+    assert not page.locator("#audio").evaluate("(audio) => audio.paused")
+    held[0].fulfill(body=module_fixture(), content_type="application/octet-stream", headers=headers)
+    expect(page.locator("#track-title")).to_have_text("Working Tune")
+    expect(page.locator("#audio")).to_have_attribute("src", re.compile(r"^blob:"))
+    page.wait_for_function("document.querySelector('audio').currentTime > 0")
+    expect(page.get_by_role("slider", name="Seek")).to_be_visible()
+    page.get_by_role("button", name="Download Broken Tune", exact=True).click()
+    expect(page.locator("#toast")).to_have_text("Couldn’t save this track for offline listening.")
+    with page.expect_request(source + "valid.mod"):
+        page.get_by_role("button", name="Download Working Tune", exact=True).click()
+    expect(page.get_by_role("button", name="Remove download of Working Tune", exact=True)).to_be_visible()
+    expect(page.locator("#play-pause")).to_have_accessible_name("Pause")
+    layout_button(page, "Tile view").click()
+    expect(page.locator(".result-list").first).to_have_css("display", "grid")
+    page.get_by_role("link", name="Stations", exact=True).click()
+    expect(page.locator("#track-title")).to_have_text("Working Tune")
+    expect(page.locator("#play-pause")).to_have_accessible_name("Pause")
+    page.locator("#play-pause").click()
+    expect(page.locator("#play-pause")).to_have_accessible_name("Play")
+    page.get_by_role("link", name="Favorites", exact=True).click()
+    expect(page.get_by_text("Working Tune", exact=True).filter(visible=True)).to_have_count(1)  # Footer only
+    page.get_by_role("link", name="Chipplayer", exact=True).click()
+    page.wait_for_function("navigator.serviceWorker.controller !== null")
+    page.context.set_offline(True)
+    page.reload(wait_until="domcontentloaded")
+    page.get_by_role("button", name="Favorites", exact=True).click()
+    expect(page.get_by_role("button", name="Play Working Tune", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="Another MIDI Tune Fixtures · MID", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Remove MIDI Tune from favorites", exact=True).click()
+    expect(page.get_by_role("link", name="MIDI Tune Fixtures · MID", exact=True)).to_have_count(0)
+    expect(page.get_by_role("link", name="Another MIDI Tune Fixtures · MID", exact=True)).to_be_visible()
+    page.get_by_role("searchbox", name="Search favorite tracks").fill("Working")
+    expect(page.get_by_role("link", name="Another MIDI Tune Fixtures · MID", exact=True)).to_have_count(0)
+    page.get_by_role("button", name="Downloads", exact=True).click()
+    page.get_by_role("button", name="Play Working Tune", exact=True).click()
+    expect(page.locator("#audio")).to_have_attribute("src", re.compile(r"/downloaded/"))
+    if offline_audio:
+        page.wait_for_function("document.getElementById('audio').currentTime > 0")
+    assert len(held) == 2
+    page.get_by_role("button", name="Remove download of Working Tune", exact=True).click()
+    expect(page.get_by_text("Download a track to listen offline.")).to_be_visible()
+    assert page.evaluate("caches.open('antenna-web-downloads-v1').then(cache => cache.keys()).then(keys => keys.length)") == 0
+    page.get_by_role("button", name="Favorites", exact=True).click()
+    expect(page.get_by_role("button", name=re.compile(r"^(?:Play|Pause) Working Tune$"))).to_be_visible()
+    page.close()
+
+
+def copy_links(browser, base):
+    context = browser.new_context(permissions=["clipboard-read", "clipboard-write"])
+    page = context.new_page()
+    station_url = "https://icecast.walmradio.com:8443/classic"
+    page.route(station_url, lambda route: route.fulfill(
+        body=audio_fixture(), content_type="audio/wav", headers={"Access-Control-Allow-Origin": "*"}
+    ))
+    page.goto(base, wait_until="domcontentloaded")
+    expect(page.get_by_role("heading", name="Classic Vinyl HD")).to_be_visible()
+    expect(page.get_by_role("button", name="Cast Antenna", include_hidden=True)).to_have_count(0)
+    page.locator(".hero").get_by_role("button", name="Copy link to Classic Vinyl HD").click()
+    expect(page.get_by_role("status").filter(has_text="Link copied")).to_be_visible()
+    copied = urlsplit(page.evaluate("navigator.clipboard.readText()"))
+    assert copied.netloc == "kingbonj.github.io" and copied.fragment == "stations"
+    assert parse_qs(copied.query)["station"] == [station_url]
+
+    page.get_by_role("button", name="Play station").click()
+    page.wait_for_function("document.getElementById('audio').currentTime > 0")
+    page.get_by_role("button", name="Mute", exact=True).click()
+    assert page.locator("#audio").evaluate("(audio) => audio.muted")
+    page.get_by_role("button", name="Unmute", exact=True).click()
+    assert page.locator("#audio").evaluate("(audio) => !audio.muted && audio.volume > 0")
+    assert page.evaluate("!document.getElementById('audio').paused")
+    page.evaluate("navigator.clipboard.writeText('')")
+    page.get_by_role("button", name="Copy link to current audio").click()
+    assert urlsplit(page.evaluate("navigator.clipboard.readText()")) == copied
+    context.close()
+
+
+def featured_items(browser, base):
+    context = browser.new_context()
+    page = context.new_page()
+    page.goto(base, wait_until="domcontentloaded")
+    featured = page.locator(".hero h2")
+    expect(featured).to_have_text("Classic Vinyl HD")
+    other = context.new_page()
+    other.goto(base, wait_until="domcontentloaded")
+    expect(other.locator(".hero h2")).to_have_text("Classic Vinyl HD")
+    page.get_by_role("button", name="Change featured item", exact=True).click()
+    picker = page.get_by_role("dialog", name="Choose featured item")
+    picker.get_by_role("searchbox", name="Search available items").fill("KEXP")
+    picker.locator(".feature-option").filter(has_text="KEXP").first.click()
+    expect(featured).to_contain_text("KEXP")
+    expect(page.get_by_role("button", name="Change featured item", exact=True)).to_be_focused()
+    other.locator("#volume").evaluate("input => { input.value = '0.3'; input.dispatchEvent(new Event('input')); }")
+    expect(other.locator(".hero h2")).to_contain_text("KEXP")
+    other.close()
+
+    page.get_by_role("link", name="Chipplayer", exact=True).click()
+    expect(featured).to_have_text("Chrono Trigger")
+    page.get_by_role("button", name="Change featured item", exact=True).click()
+    picker.locator(".feature-option").filter(has_text="Castlevania").click()
+    expect(featured).to_have_text("Castlevania")
+    page.get_by_role("button", name="Favorites", exact=True).click()
+    expect(featured).to_have_text("Your favorite tracks")
+    page.reload(wait_until="domcontentloaded")
+    expect(featured).to_have_text("Castlevania")
+    page.get_by_role("button", name="Change featured item", exact=True).click()
+    picker.get_by_role("button", name="Use default", exact=True).click()
+    expect(featured).to_have_text("Chrono Trigger")
+
+    for label in ("Stations", "Favorites", "Old Time Radio", "Podcasts", "Signals", "Settings"):
+        page.get_by_role("link", name=label, exact=True).click()
+        page.wait_for_function("document.querySelector('.hero img')?.naturalWidth > 0")
+        if label == "Stations":
+            expect(featured).to_contain_text("KEXP")
+    context.close()
+
+
+def desktop_notifications(browser, base):
+    context = browser.new_context(permissions=["notifications"])
+    page = context.new_page()
+    page.goto(f"{base}#settings", wait_until="domcontentloaded")
+    expect(page.get_by_role("button", name="Install app", exact=True)).to_be_visible()
+    page.wait_for_function("navigator.serviceWorker.controller !== null")
+    enabled = page.get_by_role("checkbox", name="Desktop notifications", exact=False)
+    test = page.get_by_role("button", name="Send test notification", exact=True)
+    expect(test).to_be_disabled()
+    enabled.check()
+    test.click()
+    expect(page.get_by_text("Test notification sent.", exact=True)).to_be_visible()
+    assert page.evaluate("""async () => {
+        const worker = await navigator.serviceWorker.ready;
+        const notices = await worker.getNotifications({tag:'test-notification'});
+        const sent = notices.some((notice) => notice.title === 'Antenna');
+        notices.forEach((notice) => notice.close());
+        return sent;
+    }""")
+    enabled.uncheck()
+    expect(test).to_be_disabled()
+    context.close()
+
+    desktop = browser.new_page()
+    desktop.add_init_script("window.antennaDesktop = {notify: async () => true};")
+    desktop.goto(f"{base}#settings", wait_until="domcontentloaded")
+    expect(desktop.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
+    expect(desktop.locator("#install")).to_be_hidden()
+    desktop.close()
+
+
+def settings_updates(browser, root):
+    with TemporaryDirectory() as temporary:
+        checkout = Path(temporary) / root.name
+        copytree(root, checkout, ignore=ignore_patterns(".git", "__pycache__"))
+        handler = partial(QuietHandler, directory=temporary)
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}/{root.name}/"
+                check_settings_updates(browser, base, checkout)
+            finally:
+                server.shutdown()
+
+
+def check_settings_updates(browser, base, checkout):
+    context = browser.new_context(viewport={"width": 320, "height": 740}, is_mobile=True, has_touch=True)
+    page = context.new_page()
+    page.route("https://icecast.walmradio.com:8443/classic", lambda route: route.fulfill(
+        body=audio_fixture(), content_type="audio/wav", headers={"Access-Control-Allow-Origin": "*"}
+    ))
+    page.goto(base, wait_until="domcontentloaded")
+    page.get_by_role("button", name="Play station", exact=True).click()
+    page.wait_for_function("document.getElementById('audio').currentTime > 0")
+    page.get_by_role("link", name="Settings", exact=True).filter(visible=True).click()
+    expect(page.get_by_role("heading", name="About Antenna", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="Source code", exact=True)).to_have_attribute("href", "https://github.com/kingbonj/antenna-web")
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    expect(page.get_by_role("searchbox")).to_have_count(0)
+    page.get_by_label("Gruvbox theme").select_option("light")
+    page.get_by_label("Accent colour").select_option("teal")
+    page.get_by_label("Use the RSS2JSON feed relay", exact=False).check()
+    expect(page.locator("html")).to_have_attribute("data-accent", "teal")
+
+    other_tab = context.new_page()
+    other_tab.goto(base, wait_until="domcontentloaded")
+    other_tab.get_by_role("button", name="Save featured station").click()
+    other_tab.close()
+
+    app = page.get_by_role("button", name="Check for app updates", exact=True)
+    library = page.get_by_role("button", name="Check for library updates", exact=True)
+    catalogue_status = page.locator("#catalogue-update-status")
+    counts = page.locator("#catalogue-counts")
+    page.wait_for_function("navigator.serviceWorker.controller !== null")
+    app.click()
+    expect(page.locator("#app-update-status")).to_have_text("Antenna is up to date.")
+    library.click()
+    expect(catalogue_status).to_have_text("The source library is up to date.")
+    old_counts = counts.inner_text()
+
+    stations_file = checkout / "data/stations.json"
+    podcasts_file = checkout / "data/podcasts.json"
+    stations = json.loads(stations_file.read_text())
+    podcasts = podcasts_file.read_text()
+    stations.append({"stationuuid": "settings-test", "name": "Updated Catalogue Radio", "url": "https://fixture.example/new-radio.mp3"})
+    stations_file.write_text(json.dumps(stations))
+    podcasts_file.write_text("{}")
+    library.click()
+    expect(catalogue_status).to_have_text("Couldn’t refresh the source library. Try again.")
+    expect(counts).to_have_text(old_counts)
+    podcasts_file.write_text(podcasts)
+    library.click()
+    expect(catalogue_status).to_have_text("The source library was updated.")
+    new_counts = counts.inner_text()
+    assert new_counts != old_counts
+    assert page.evaluate("!document.getElementById('audio').paused")
+
+    context.set_offline(True)
+    page.reload(wait_until="domcontentloaded")
+    expect(counts).to_have_text(new_counts)
+    expect(page.locator("html")).to_have_attribute("data-theme", "light")
+    expect(page.locator("html")).to_have_attribute("data-accent", "teal")
+    expect(page.get_by_label("Use the RSS2JSON feed relay", exact=False)).to_be_checked()
+    library.click()
+    expect(catalogue_status).to_have_text("Can’t reach the app’s hosting address while offline.")
+    page.get_by_role("link", name="Stations", exact=True).click()
+    page.get_by_role("searchbox", name="Search stations or genres").fill("Updated Catalogue Radio")
+    expect(page.get_by_role("button", name="Play Updated Catalogue Radio", exact=True)).to_be_visible()
+    page.get_by_role("link", name="Favorites", exact=True).click()
+    expect(page.get_by_role("button", name="Play Classic Vinyl HD", exact=True)).to_be_visible()
+    context.set_offline(False)
+    page.get_by_role("link", name="Settings", exact=True).filter(visible=True).click()
+
+    index = checkout / "index.html"
+    worker = checkout / "sw.js"
+    html = index.read_text()
+    original_entry = re.search(r"app\.js\?v=(\d+)", html)
+    old_build = original_entry.group(1)
+    new_build = str(int(old_build) + 1)
+    old_path = original_entry.group(0)
+    new_path = f"app.js?v={new_build}"
+    changed_worker = re.sub(r'(const shell = cachePrefix \+ "v)(\d+)(")',
+                            lambda match: match.group(1) + str(int(match.group(2)) + 1) + match.group(3), worker.read_text())
+    index.write_text(html.replace(old_path, new_path))
+    worker.write_text(changed_worker.replace(old_path, new_path))
+    app.click()
+    expect(page.locator("#app-update-status")).to_have_text(f"Build {new_build} is ready. Reload to start it.", timeout=30000)
+    expect(page.get_by_text(f"Build {old_build} · Nebletech Industries", exact=True)).to_be_visible()
+    stations.append({"stationuuid": "settings-later-test", "name": "Later Catalogue Radio", "url": "https://fixture.example/later-radio.mp3"})
+    stations_file.write_text(json.dumps(stations))
+    library.click()
+    expect(catalogue_status).to_have_text("The source library was updated.")
+    latest_counts = counts.inner_text()
+    assert latest_counts != new_counts
+    page.get_by_role("button", name="Reload Antenna", exact=True).click()
+    expect(page.get_by_text(f"Build {new_build} · Nebletech Industries", exact=True)).to_be_visible()
+    expect(counts).to_have_text(latest_counts)
+    context.close()
 
 
 def main():
@@ -194,8 +928,24 @@ def main():
                 offline_audio = args.engine == "chromium" or args.verify_offline_audio
                 run(browser, base, args.screenshots, offline_audio)
                 mobile(browser, base, args.screenshots)
+                radio_discovery(browser, base)
+                stream_recovery(browser, base)
+                old_time_radio(browser, base, offline_audio)
+                signals_timeline(browser, base, root)
+                chipplayer(browser, base, offline_audio)
+                featured_items(browser, base)
+                if args.engine == "chromium":
+                    copy_links(browser, base)
+                    settings_updates(browser, root)
+                    desktop_notifications(browser, base)
                 browser.close()
-            print(f"{args.engine}: discovery, live audio, favorites, feeds, layout and offline cache checks passed")
+            print(f"{args.engine}: discovery, genre search, live audio, stream recovery, favorites, feeds, fullscreen, list and tile views and offline cache checks passed")
+            print(f"{args.engine}: Old Time Radio search, numbered episodes, favorites, artwork and offline downloads passed")
+            print(f"{args.engine}: Chipplayer browsing, artwork, favorites, audio handoff and offline downloads passed")
+            if args.engine == "chromium":
+                print("chromium: station and player clipboard checks passed")
+                print("chromium: settings preferences, offline catalogue, and independent library and app updates passed")
+                print("chromium: native notification opt-in and desktop install control checks passed")
             if offline_audio:
                 print(f"{args.engine}: offline audio playback passed")
         finally:
