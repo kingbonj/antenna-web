@@ -1,6 +1,6 @@
 import {icon} from "./ui.js?v=6";
-import {stationStreams, stationWebsite} from "./sources.js?v=8";
-import {decodeChip} from "./chiptunes.js?v=3";
+import {stationStreams, stationWebsite} from "./sources.js?v=9";
+import {decodeChip} from "./chiptunes.js?v=4";
 import {offlineEpisode} from "./offline.js?v=2";
 
 const stationStartTimeout = 10000;

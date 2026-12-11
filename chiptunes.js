@@ -1,3 +1,5 @@
+import {resultPageSize} from "./sources.js?v=9";
+
 export const chipPlayerSource = "https://chiptune.app/";
 const musicHosts = new Set(["chiptune.app", "gifx.co", "api.modarchive.org", "modland.com"]);
 const engines = {
@@ -31,8 +33,10 @@ export const chipFeatured = [
 ].map(([song_id, title, file]) => ({...chipTrack({song_id, file,
   href:`https://gifx.co/music/${file.split("/").map(encodeURIComponent).join("/")}`}), title}));
 
-export async function searchChips(query, signal) {
-  const params = new URLSearchParams({query:query.slice(0, 120), limit:"80"});
+export async function searchChips(query, signal, page = 1) {
+  const maximum = 500;
+  const limit = Math.min(page * resultPageSize, maximum);
+  const params = new URLSearchParams({query:query.slice(0, 120), limit});
   const response = await fetch(new URL(`api/search?${params}`, chipPlayerSource),
     {credentials:"omit", signal:AbortSignal.any([signal, AbortSignal.timeout(10000)])});
   if (!response.ok) throw new Error("Chipplayer catalogue unavailable");
@@ -43,7 +47,7 @@ export async function searchChips(query, signal) {
     const track = chipTrack(item);
     if (track && (!tracks.has(track.id) || (!tracks.get(track.id).engine && track.engine))) tracks.set(track.id, track);
   }
-  return [...tracks.values()];
+  return {items:[...tracks.values()], hasMore:items.length === limit && limit < maximum};
 }
 
 export function decodeChip(track, signal) {

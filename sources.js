@@ -10,6 +10,8 @@ const artwork = {
   hiphop: /hip.?hop|rap/i, pop: /pop|disco|hits/i,
 };
 const indexCache = new Map();
+const expandedArticles = new WeakMap();
+export const resultPageSize = 25;
 
 export const stationGenres = [
   ["Ambient", "ambient"], ["Blues", "blues"], ["Chill", "chillout", "downtempo"],
@@ -135,7 +137,7 @@ export async function searchOtr(query, page, signal) {
   const words = query.slice(0, 120).match(/[\p{L}\p{N}]+/gu)?.slice(0, 12) || [];
   if (!words.length) return {items:[], hasMore:false};
   const title = words.map((word) => `"${word}"`).join(" AND ");
-  const rows = 24;
+  const rows = resultPageSize;
   const params = new URLSearchParams({
     q:`collection:oldtimeradio AND mediatype:audio AND -access-restricted-item:true AND format:(MP3 OR "Ogg Vorbis" OR FLAC OR WAVE OR AAC) AND title:(${title})`,
     rows, page, output:"json", "sort[]":"downloads desc",
@@ -250,7 +252,7 @@ export function matchesStation(station, query) {
   return matches(station, query) || hasStationGenre(station, genreTags(query));
 }
 
-export async function radioSearch(query, genre, signal) {
+export async function radioSearch(query, genre, signal, page = 1) {
   const filters = genre?.tags || [""];
   const lookups = filters.map((tag) => ({name:query, tag}));
   if (query) {
@@ -260,7 +262,8 @@ export async function radioSearch(query, genre, signal) {
     }
   }
   const attempts = await Promise.allSettled(lookups.map(({name, tag, tagList}) => {
-    const params = new URLSearchParams({hidebroken:"true", is_https:"true", order:"clickcount", reverse:"true", limit:"100"});
+    const params = new URLSearchParams({hidebroken:"true", is_https:"true", order:"clickcount", reverse:"true",
+      limit:resultPageSize + 1, offset:(page - 1) * resultPageSize});
     if (name) params.set("name", name);
     if (tag) params.set("tag", tag);
     if (tagList) params.set("tagList", tagList);
@@ -269,8 +272,9 @@ export async function radioSearch(query, genre, signal) {
 
   const results = attempts.filter(({status}) => status === "fulfilled");
   if (!results.length) throw attempts[0].reason;
-  return results.flatMap(({value}) => value.filter((item) => !item.hls).map(normalizeStation).filter(Boolean))
+  const items = results.flatMap(({value}) => value.slice(0, resultPageSize).filter((item) => !item.hls).map(normalizeStation).filter(Boolean))
     .filter((station) => !genre || hasStationGenre(station, genre.tags));
+  return {items, hasMore:results.some(({value}) => value.length > resultPageSize)};
 }
 
 export async function radioGenres(query, signal) {
@@ -279,16 +283,19 @@ export async function radioGenres(query, signal) {
   return tags.map(({name}) => typeof name === "string" ? name.trim() : "").filter(Boolean);
 }
 
-export async function podcastSearch(query, signal) {
+export async function podcastSearch(query, signal, page = 1) {
   const region = navigator.language.split("-").at(-1);
   const country = /^[A-Z]{2}$/.test(region) ? region : "GB";
-  const params = new URLSearchParams({term:query, country, media:"podcast", entity:"podcast", limit:"35"});
+  const limit = Math.min(page * resultPageSize, 100);
+  const params = new URLSearchParams({term:query, country, media:"podcast", entity:"podcast", limit});
   const response = await request(`https://itunes.apple.com/search?${params}`, signal);
-  return (await response.json()).results.map((item) => ({
+  const results = (await response.json()).results;
+  const items = results.map((item) => ({
     title: String(item.collectionName || item.trackName || "Podcast"), url: safeUrl(item.feedUrl),
     site: safeUrl(item.collectionViewUrl), image: httpsUrl(item.artworkUrl600 || item.artworkUrl100),
     detail: String(item.artistName || ""), kind: "podcast",
   })).filter((item) => item.url);
+  return {items, hasMore:results.length === limit && limit < 100};
 }
 
 function feedElements(node, names) {
@@ -366,29 +373,48 @@ function xmlImage(node, address) {
   }).find(Boolean);
 }
 
-function article(item, feedUrl, feedTitle) {
+export function articleIsRecent(date, cutoff) {
+  const time = Date.parse(date);
+  return !Number.isFinite(time) || time >= cutoff;
+}
+
+export function expandArticle(item) {
+  if (!item.body) return item;
+  if (!expandedArticles.has(item)) {
+    const {body, ...record} = item;
+    const content = articleContent(body.html, body.base);
+    expandedArticles.set(item, {...record, ...content, image:record.image || content.images[0]?.url || ""});
+  }
+  return expandedArticles.get(item);
+}
+
+function article(item, feedUrl, feedTitle, deferBody) {
   const link = safeUrl(item.link, feedUrl);
   const url = httpsUrl(item.media, feedUrl);
   const title = String(item.title || "Untitled").trim().slice(0, 220);
-  const body = articleContent(item.content, item.contentBase || link || feedUrl);
-  return {
+  const record = {
     id: feedUrl + "!" + (item.id || link || title), title, link, url, publisher: feedTitle,
-    ...body, date: item.date || "", image:feedImageUrl(item.image, feedUrl) || body.images[0]?.url || "",
-    art: "./assets/general_headphones.webp", detail: feedTitle, kind: "episode",
+    body:{html:item.content,base:item.contentBase || link || feedUrl}, date:item.date || "", image:feedImageUrl(item.image, feedUrl),
+    art:"./assets/general_headphones.webp", detail:feedTitle, kind:deferBody ? "article" : "episode",
   };
+  return deferBody ? record : expandArticle(record);
 }
 
-function parseFeed(payload, address) {
+function relevantEntries(entries, since, dateOf) {
+  return since == null ? entries.slice(0, 125) : entries.filter((entry) => articleIsRecent(dateOf(entry), since));
+}
+
+function parseFeed(payload, address, since) {
   if (payload.trimStart().startsWith("{")) {
     const feed = JSON.parse(payload);
     if (!String(feed.version).startsWith("https://jsonfeed.org/version/")) throw new Error("Unsupported JSON feed");
     const title = feed.title || new URL(address).hostname;
-    return {title, items: (feed.items || []).slice(0, 125).map((item) => article({
+    return {title, items: relevantEntries(feed.items || [], since, (item) => item.date_published || item.date_modified).map((item) => article({
       id:item.id, title:item.title, link:item.url || item.external_url, date:item.date_published || item.date_modified,
       content:item.content_html || (item.content_text || "").replaceAll("&","&amp;").replaceAll("<","&lt;"),
       image:item.image || item.banner_image || item.attachments?.find((file) => file.mime_type?.startsWith("image/"))?.url,
       media:item.attachments?.find((file) => file.mime_type?.startsWith("audio/"))?.url,
-    }, address, title))};
+    }, address, title, since != null))};
   }
   const document = new DOMParser().parseFromString(payload, "application/xml");
   const kind = document.documentElement.localName.toLowerCase();
@@ -398,7 +424,8 @@ function parseFeed(payload, address) {
   if (!channel) throw new Error("Missing feed channel");
   const title = child(channel, "title")?.textContent?.trim() || new URL(address).hostname;
   const nodes = feedElements(kind === "rdf" ? root : channel, new Set([kind === "feed" ? "entry" : "item"]));
-  return {title, items: nodes.slice(0, 125).map((node) => {
+  const dateOf = (node) => (child(node, "pubdate") || child(node, "published") || child(node, "updated") || child(node, "date"))?.textContent;
+  return {title, items: relevantEntries(nodes, since, dateOf).map((node) => {
     const enclosure = [...node.children].find((item) =>
       (item.localName === "enclosure" || item.getAttribute("rel") === "enclosure") &&
       (/^audio\//i.test(item.getAttribute("type") || "") || /\.(mp3|m4a|aac|ogg)(?:$|[?#])/i.test(item.getAttribute("url") || item.getAttribute("href") || "")));
@@ -409,18 +436,18 @@ function parseFeed(payload, address) {
       link:findLink(node, address), media:safeUrl(enclosure?.getAttribute("url") || enclosure?.getAttribute("href"), xmlBase(enclosure, address) || address),
       content: body?.children.length ? new XMLSerializer().serializeToString(body) : body?.textContent,
       contentBase:xmlBase(body || node, address),
-      date:(child(node, "pubdate") || child(node, "published") || child(node, "updated") || child(node, "date"))?.textContent,
+      date:dateOf(node),
       image:xmlImage(node, address),
-    }, address, title);
+    }, address, title, since != null);
   })};
 }
 
-export async function loadFeed(source, useRelay, signal) {
+export async function loadFeed(source, useRelay, signal, since) {
   const direct = httpsUrl(source.url) || httpsUrl(source.url.replace(/^http:/, "https:"));
   try {
     if (!direct) throw new Error("Missing HTTPS endpoint");
     const response = await request(direct, signal);
-    return parseFeed(await response.text(), response.url || direct);
+    return parseFeed(await response.text(), response.url || direct, since);
   } catch (error) {
     if (!useRelay || signal?.aborted) throw error;
   }
@@ -429,11 +456,11 @@ export async function loadFeed(source, useRelay, signal) {
   const feed = await response.json();
   if (feed.status !== "ok") throw new Error("The feed relay is unavailable");
   const title = feed.feed?.title || source.title;
-  return {title, items: (feed.items || []).map((item) => article({
+  return {title, items: relevantEntries(feed.items || [], since, (item) => item.pubDate).map((item) => article({
     id:item.guid, title:item.title, link:item.link, date:item.pubDate, content:item.content || item.description,
     media:item.enclosure?.type?.startsWith("audio/") || /\.(mp3|m4a|aac)(?:$|[?#])/i.test(item.enclosure?.link || "") ? item.enclosure.link : "",
     image:item.thumbnail || (item.enclosure?.type?.startsWith("image/") ? item.enclosure.link : ""),
-  }, source.url, title))};
+  }, source.url, title, since != null))};
 }
 
 async function indexFile(url, signal, allowMissing = false) {

@@ -1,11 +1,11 @@
 const cachePrefix = "antenna-web-shell-";
-const shell = cachePrefix + "v30";
+const shell = cachePrefix + "v31";
 const downloads = "antenna-web-downloads-v1";
 const downloadDirectory = new URL("./downloaded/", self.registration.scope).href;
-const appEntry = "./app.js?v=24";
+const appEntry = "./app.js?v=25";
 const resources = [
-  "./index.html", "./styles.css?v=16", appEntry, "./updates.js?v=2", "./notifications.js?v=1", "./offline.js?v=2",
-  "./ui.js?v=6", "./player.js?v=15", "./sources.js?v=8", "./chiptunes.js?v=3", "./chip-worker.js?v=2", "./manifest.webmanifest",
+  "./index.html", "./styles.css?v=17", appEntry, "./updates.js?v=2", "./notifications.js?v=1", "./offline.js?v=2",
+  "./ui.js?v=6", "./player.js?v=16", "./sources.js?v=9", "./chiptunes.js?v=4", "./chip-worker.js?v=2", "./manifest.webmanifest",
   "./data/stations.json", "./data/feeds.json", "./data/podcasts.json",
   "./assets/icon-192.png?v=2", "./assets/icon-512.png?v=2", "./assets/icon-maskable.png", "./assets/apple-touch-icon.png",
   "./assets/dm-sans.ttf", "./assets/instrument-serif.ttf",

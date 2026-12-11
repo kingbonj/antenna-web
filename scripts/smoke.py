@@ -1,6 +1,8 @@
 """Exercise browser playback, discovery and offline features on a local subpath."""
 
 import argparse
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -153,6 +155,7 @@ def run(browser, base, output, offline_audio):
     layout_button(page, "Tile view").click()
     page.get_by_role("button", name="Discover feeds", exact=True).click()
     page.get_by_role("searchbox", name="Search RSS feeds").fill("retro gaming")
+    page.get_by_role("button", name="Load more", exact=True).click()
     expect(page.get_by_role("button", name="Retro Dodo", exact=False).first).to_be_visible()
     page.get_by_role("button", name="Find more online").click()
     expect(page.get_by_role("heading", name="Feedrule results")).to_be_visible()
@@ -398,7 +401,7 @@ def old_time_radio(browser, base, offline_audio):
         params = parse_qs(urlsplit(route.request.url).query)
         assert 'collection:oldtimeradio' in params["q"][0] and '"Theatre"' in params["q"][0]
         docs = [restricted] if params["page"] == ["2"] else [series]
-        route.fulfill(json={"response": {"numFound": 25, "docs": docs}}, headers=headers)
+        route.fulfill(json={"response": {"numFound": 26, "docs": docs}}, headers=headers)
 
     files = [
         {"name": "A Episode 10.mp3", "title": "Third Broadcast", "track": "4", "source": "original"},
@@ -430,7 +433,7 @@ def old_time_radio(browser, base, offline_audio):
 
     page.get_by_role("searchbox", name="Search the radio archive").fill("Theatre")
     expect(page.get_by_role("button", name=series["title"], exact=True)).to_be_visible()
-    load_more = page.get_by_role("button", name="Load more results")
+    load_more = page.get_by_role("button", name="Load more", exact=True)
     load_more.focus()
     load_more.press("Enter")
     expect(page.get_by_role("button", name=restricted["title"], exact=True)).to_be_focused()
@@ -499,12 +502,14 @@ def old_time_radio(browser, base, offline_audio):
 
 def signals_timeline(browser, base, root):
     page = browser.new_page(viewport={"width": 1720, "height": 980})
+    page.clock.set_fixed_time(datetime(2026, 12, 11, 12, tzinfo=timezone.utc))
     feeds = [
         {"title": "North Wire", "url": "https://signals.example/north.xml", "kind": "feed"},
         {"title": "South Wire", "url": "https://signals.example/south.xml", "kind": "feed"},
         {"title": "Unavailable", "url": "https://signals.example/unavailable.xml", "kind": "feed"},
     ]
-    page.add_init_script(f"if (!localStorage.getItem('antenna-library-v1')) localStorage.setItem('antenna-library-v1', {json.dumps(json.dumps({'follows': feeds}))});")
+    saved = json.dumps({"follows": feeds, "settings": {"signalDays": 30}})
+    page.add_init_script(f"if (!localStorage.getItem('antenna-library-v1')) localStorage.setItem('antenna-library-v1', {json.dumps(saved)});")
     north = """<rss version="2.0"><channel><title>North Wire</title>
     <item><title>Undated dispatch</title><guid>undated</guid><description>Undated story.</description></item>
     <item><title>Older illustrated story</title><guid>older</guid><pubDate>Tue, 01 Dec 2026 12:00:00 GMT</pubDate>
@@ -586,17 +591,126 @@ def signals_timeline(browser, base, root):
     page.reload(wait_until="domcontentloaded")
     expect(stories).to_have_text(["Story from the relay", "Newest dispatch", "Older illustrated story", "Undated dispatch"])
     assert relay_requests == [feeds[2]["url"], feeds[2]["url"]]
-    page.get_by_role("searchbox", name="Search articles", exact=True).fill("Older illustrated story")
-    page.get_by_role("button", name="Feature a search result", exact=True).click()
-    page.get_by_role("dialog").locator(".feature-option").filter(has_text="Older illustrated story").click()
-    expect(page.locator(".hero h2")).to_have_text("Older illustrated story")
+    expect(page.locator(".hero h2")).to_have_text("North Wire")
+    page.get_by_role("button", name="Change featured item", exact=True).click()
+    picker = page.get_by_role("dialog", name="Choose featured item")
+    expect(picker.locator(".feature-option")).to_have_count(25)
+    picker.locator(".feature-option").filter(has_text="South Wire").click()
+    expect(page.locator(".hero h2")).to_have_text("South Wire")
+    expect(page.locator(".hero").get_by_role("button", name="Open feed", exact=True)).to_be_visible()
     page.get_by_role("button", name="Following", exact=True).click()
     page.locator(".result-main").filter(has_text="North Wire").click()
     page.get_by_role("button", name="Unfollow", exact=True).click()
     page.get_by_role("button", name="Back to feeds", exact=True).click()
     page.get_by_role("button", name="All feeds", exact=True).click()
-    expect(page.locator(".hero h2")).to_have_text("Story from the relay")
+    expect(page.locator(".hero h2")).to_have_text("South Wire")
     page.close()
+
+
+def result_pagination(browser, base):
+    context = browser.new_context(viewport={"width": 1240, "height": 920})
+    page = context.new_page()
+    now = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+    page.clock.set_fixed_time(now)
+    feed_url = "https://fixture.example/recent.xml"
+    saved = {"follows": [{"title": "Test Daily", "url": feed_url, "kind": "feed"}]}
+    page.add_init_script(f"if (!localStorage.getItem('antenna-library-v1')) localStorage.setItem('antenna-library-v1', {json.dumps(json.dumps(saved))});")
+    cors = {"Access-Control-Allow-Origin": "*"}
+    articles = []
+    for i in range(1, 56):
+        date = now - timedelta(hours=i if i <= 22 else i + 28)
+        articles.append(f"<item><title>Dispatch {i:02}</title><guid>{i}</guid><pubDate>{format_datetime(date)}</pubDate></item>")
+    articles.append(f"<item><title>Old edition</title><guid>old</guid><pubDate>{format_datetime(now - timedelta(days=8))}</pubDate></item>")
+    articles.append(f"<item><title>Archive edition</title><guid>archive</guid><pubDate>{format_datetime(now - timedelta(days=20))}</pubDate></item>")
+    feed_calls = []
+
+    def feed(route):
+        feed_calls.append(route.request.url)
+        route.fulfill(headers=cors, content_type="application/rss+xml", body=f"<rss version='2.0'><channel><title>Test Daily</title>{''.join(articles)}</channel></rss>")
+
+    page.route(feed_url, feed)
+    page.goto(f"{base}#signals", wait_until="domcontentloaded")
+    rows = page.locator(".timeline-list .result-title")
+    more = page.get_by_role("button", name="Load more", exact=True)
+    expect(rows).to_have_count(25)
+    more.scroll_into_view_if_needed()
+    expect(rows).to_have_count(25)
+    assert len(feed_calls) == 1
+    more.press("Enter")
+    expect(rows).to_have_count(50)
+    expect(page.locator(".result-main").filter(has_text="Dispatch 26")).to_be_focused()
+    more.click()
+    expect(rows).to_have_count(55)
+    expect(more).to_have_count(0)
+    assert len(feed_calls) == 1
+
+    page.get_by_role("link", name="Settings", exact=True).click()
+    history = page.get_by_role("spinbutton", name="Article history (days)")
+    expect(history).to_have_value("7")
+    history.fill("1")
+    history.press("Tab")
+    page.get_by_role("link", name="Signals", exact=True).click()
+    expect(rows).to_have_count(22)
+    expect(more).to_have_count(0)
+    page.reload(wait_until="domcontentloaded")
+    expect(rows).to_have_count(22)
+    page.get_by_role("link", name="Settings", exact=True).click()
+    expect(history).to_have_value("1")
+    history.fill("14")
+    history.press("Tab")
+    page.get_by_role("link", name="Signals", exact=True).click()
+    expect(rows).to_have_count(25)
+    page.get_by_role("searchbox", name="Search articles", exact=True).fill("Old edition")
+    expect(rows).to_have_text(["Old edition"])
+    page.get_by_role("button", name="Clear search").click()
+    expect(rows).to_have_count(25)
+    calls_before_opening_feed = len(feed_calls)
+    page.locator(".hero").get_by_role("button", name="Open feed", exact=True).click()
+    detail_rows = page.locator(".result-list .result-title")
+    expect(detail_rows).to_have_count(25)
+    more.click()
+    expect(detail_rows).to_have_count(50)
+    assert len(feed_calls) == calls_before_opening_feed
+
+    page.locator(".result-main").filter(has_text="Dispatch 01").click()
+    settings = context.new_page()
+    settings.goto(f"{base}#settings", wait_until="domcontentloaded")
+    setting_in_other_tab = settings.get_by_role("spinbutton", name="Article history (days)")
+    setting_in_other_tab.fill("30")
+    setting_in_other_tab.press("Tab")
+    page.wait_for_function("JSON.parse(localStorage.getItem('antenna-library-v1')).settings.signalDays === 30")
+    expect(page.get_by_role("heading", name="Dispatch 01")).to_be_visible()
+    page.get_by_role("button", name="Back to feed", exact=True).click()
+    expect(detail_rows).to_have_count(25)
+    assert len(feed_calls) == calls_before_opening_feed + 1
+    more.click()
+    more.click()
+    expect(detail_rows.last).to_have_text("Archive edition")
+    settings.close()
+
+    station_calls = []
+    stations = [{"name": f"Pagefixture Radio {n:02}", "url": f"https://fixture.example/radio/{n}.mp3"} for n in range(62)]
+
+    def station_search(route):
+        params = parse_qs(urlsplit(route.request.url).query)
+        if "name" not in params:
+            route.fulfill(headers=cors, json=[])
+            return
+        assert params["name"] == ["Pagefixture"]
+        offset = int(params["offset"][0])
+        limit = int(params["limit"][0])
+        station_calls.append(offset)
+        route.fulfill(headers=cors, json=stations[offset:offset + limit])
+
+    page.route("**/json/stations/search?*", station_search)
+    page.get_by_role("link", name="Stations", exact=True).click()
+    page.get_by_role("searchbox", name="Search stations or genres").fill("Pagefixture")
+    expect(page.locator(".station-grid .card")).to_have_count(25)
+    assert station_calls == [0]
+    more.click()
+    expect(page.locator(".station-grid .card")).to_have_count(50)
+    assert station_calls == [0, 25]
+    context.close()
 
 
 def chipplayer(browser, base, offline_audio):
@@ -784,7 +898,7 @@ def featured_catalogue_search(browser, base):
 
     def archive(route):
         number = parse_qs(urlsplit(route.request.url).query)["page"][0]
-        route.fulfill(headers=cors, json={"response": {"numFound": 25, "docs": [
+        route.fulfill(headers=cors, json={"response": {"numFound": 26, "docs": [
             {"identifier": f"remote-series-{number}", "title": f"Remote Dragnet {number}"},
         ]}})
 
@@ -815,7 +929,7 @@ def featured_catalogue_search(browser, base):
     change.click()
     search.fill("Dragnet")
     expect(picker.locator(".feature-option").filter(has_text="Remote Dragnet 1")).to_be_visible()
-    picker.get_by_role("button", name="Load more results", exact=True).click()
+    picker.get_by_role("button", name="Load more", exact=True).click()
     expect(picker.locator(".feature-option").filter(has_text="Remote Dragnet 2")).to_be_focused()
     choose("Remote Dragnet 2")
 
@@ -1000,6 +1114,7 @@ def main():
                 stream_recovery(browser, base)
                 old_time_radio(browser, base, offline_audio)
                 signals_timeline(browser, base, root)
+                result_pagination(browser, base)
                 chipplayer(browser, base, offline_audio)
                 featured_items(browser, base)
                 featured_catalogue_search(browser, base)

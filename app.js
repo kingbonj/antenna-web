@@ -1,13 +1,13 @@
 import {button, element, icon, image} from "./ui.js?v=6";
 import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres, hasStationGenre,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
-  searchOtr, loadOtr} from "./sources.js?v=8";
-import {Player, formatTime} from "./player.js?v=15";
+  searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=9";
+import {Player, formatTime} from "./player.js?v=16";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
   fetchEpisode, saveEpisode, eraseEpisode, openDownloadFolder} from "./offline.js?v=2";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
 import {notificationPermission, requestNotifications, sendNotification} from "./notifications.js?v=1";
-import {chipPlayerSource, chipFeatured, searchChips, decodeChip} from "./chiptunes.js?v=3";
+import {chipPlayerSource, chipFeatured, searchChips, decodeChip} from "./chiptunes.js?v=4";
 
 const node = (id) => document.getElementById(id);
 const main = node("content");
@@ -19,7 +19,9 @@ const routes = {stations:"Stations", favorites:"Favorites", podcasts:"Podcasts",
 const defaultViews = {stations:"tiles", favorites:"tiles", podcasts:"list", otr:"list", chipplayer:"list", signals:"list"};
 const searchLabels = {stations:"Search stations or genres", favorites:"Search favorites", podcasts:"Search podcasts",
   otr:"Search the radio archive", chipplayer:"Search music, games or artists", signals:"Search RSS feeds"};
-const otrEpisodeLimit = 48;
+const defaultSignalDays = 7;
+const millisecondsPerDay = 86400000;
+const feedFreshness = 300000;
 const quickGenres = ["Jazz","Chill","Rock","Electronic","Classical","Talk"]
   .map((name) => stationGenres.find(({label}) => label === name));
 const asset = (file) => `./assets/${file}.webp`;
@@ -33,6 +35,10 @@ function restore() {
 }
 
 const stored = restore();
+function signalDays(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : defaultSignalDays;
+}
+
 const library = {
   favorites:Array.isArray(stored.favorites) ? stored.favorites : [],
   recent:Array.isArray(stored.recent) ? stored.recent : [],
@@ -40,7 +46,7 @@ const library = {
   saved:Array.isArray(stored.saved) ? stored.saved : [],
   downloads:currentDownloads(Array.isArray(stored.downloads) ? stored.downloads : []),
   settings:{theme:"dark", accent:"amber", volume:0.8, relay:false, ...stored.settings,
-    views:{...stored.settings?.views}, featured:{...stored.settings?.featured}},
+    views:{...stored.settings?.views}, featured:{...stored.settings?.featured}, signalDays:signalDays(stored.settings?.signalDays)},
 };
 const notificationKey = "antenna-desktop-notifications";
 
@@ -58,20 +64,16 @@ let otrSection = "discover";
 let chipSection = "discover";
 let signalSection = "timeline";
 const timelineFeeds = new Map();
-const timelinePageSize = 30;
-let timelineLimit = timelinePageSize;
+let resultLimit = resultPageSize;
 let timelineController;
-let timelineObserver;
 let stations = [];
 const addedStations = [];
 let directory = [];
 let featuredPodcasts = [];
 let installedHash;
 let catalogueStationCount = 0;
-let remoteStations = null;
-let remotePodcasts = [];
-let remoteChips = [];
-let otrResults = null;
+let catalogueResults = {items:[], hasMore:false, page:0};
+let catalogueSearchFailed = false;
 let externalFeeds = [];
 let detail = null;
 let article = null;
@@ -90,7 +92,7 @@ let openingDownloadFolder = false;
 const updateState = {app:{busy:false, message:"", build:null}, catalogue:{busy:false, message:""}};
 const workerRegistration = navigator.serviceWorker?.register("./sw.js", {updateViaCache:"none"}).catch(() => null);
 
-function save({featureKey, favorites = false} = {}) {
+function save({featureKey, favorites = false, history = false} = {}) {
   try {
     const current = restore();
     if (!favorites && Array.isArray(current.favorites)) library.favorites = current.favorites;
@@ -100,8 +102,10 @@ function save({featureKey, favorites = false} = {}) {
       else delete featured[featureKey];
     }
     library.settings.featured = featured;
+    if (!history) library.settings.signalDays = signalDays(current.settings?.signalDays);
     const next = featureKey ? {...library, ...current, settings:{...library.settings, ...current.settings, featured}} :
-      favorites ? {...library, ...current, favorites:library.favorites} : library;
+      favorites ? {...library, ...current, favorites:library.favorites} :
+      history ? {...library, ...current, settings:{...library.settings, ...current.settings, signalDays:library.settings.signalDays}} : library;
     localStorage.setItem(storageKey, JSON.stringify(next));
   } catch {
     toast("Browser storage is full or unavailable.");
@@ -223,7 +227,7 @@ function toggleFollow(source) {
   if (source.kind === "feed") {
     const key = libraryKey(source.url);
     if (followed) timelineFeeds.delete(key);
-    else if (detail?.source === source && detail.feed) timelineFeeds.set(key, {items:detail.feed.items, checked:Date.now()});
+    else if (detail?.source === source && detail.feed) timelineFeeds.set(key, {...detail.feed, days:detail.days, checked:Date.now()});
   }
   render();
   toast(followed ? "Unfollowed" : source.kind === "podcast" ? "Subscribed" : "Feed followed");
@@ -375,7 +379,7 @@ const featureLooks = {
 };
 const featureId = (item) => item?.id || item?.url;
 const featureSearches = {
-  stations:(term, signal) => radioSearch(term, null, signal),
+  stations:(term, signal, page) => radioSearch(term, null, signal, page),
   otr:(term, signal, page) => searchOtr(term, page, signal),
   chipplayer:searchChips, podcasts:podcastSearch, signals:onlineFeeds,
 };
@@ -389,7 +393,7 @@ function chooseFeatured(key, items, remember, active, searchOnline) {
   const status = element("p", "status-line");
   status.setAttribute("role", "status");
   const options = distinct(items.filter(featureId), featureId);
-  const pageSize = 50;
+  const pageSize = resultPageSize;
   let limit = pageSize;
   let online = [];
   let shown = 0;
@@ -398,13 +402,13 @@ function chooseFeatured(key, items, remember, active, searchOnline) {
   let failed = false;
   let pending;
   let timer;
-  const more = button("Show more items", () => {
+  const more = button("Load more", () => {
     if (pending) return;
     if (shown < matchingItems().length) {
       limit += pageSize;
       showChoices(document.activeElement === more);
     } else if (hasMore || failed) {
-      void searchCatalogue(search.value.trim(), page + 1);
+      void searchFeaturedCatalogue(search.value.trim(), page + 1);
     }
   }, {className:"button small outlined"});
   function commit(item) {
@@ -444,10 +448,10 @@ function chooseFeatured(key, items, remember, active, searchOnline) {
     status.hidden = !message;
     more.hidden = shown === results.length && !hasMore && !failed && !(pending && document.activeElement === more);
     more.setAttribute("aria-disabled", String(Boolean(pending)));
-    more.lastElementChild.textContent = shown < results.length ? "Show more items" : failed ? "Retry online search" : "Load more results";
+    more.lastElementChild.textContent = shown === results.length && failed ? "Retry online search" : "Load more";
     if (focusNew) (buttons.find((control) => !previousIds.has(control.dataset.featureId)) || (!more.hidden && more) || search).focus();
   }
-  async function searchCatalogue(term, nextPage, ticket = new AbortController()) {
+  async function searchFeaturedCatalogue(term, nextPage, ticket = new AbortController()) {
     const requestedMore = document.activeElement === more;
     pending = ticket;
     failed = false;
@@ -477,7 +481,7 @@ function chooseFeatured(key, items, remember, active, searchOnline) {
     if (searchOnline && term.length > 1 && navigator.onLine) {
       const ticket = new AbortController();
       pending = ticket;
-      timer = setTimeout(() => searchCatalogue(term, 1, ticket), 250);
+      timer = setTimeout(() => searchFeaturedCatalogue(term, 1, ticket), 250);
     }
     showChoices();
     choices.scrollTop = 0;
@@ -494,10 +498,10 @@ function chooseFeatured(key, items, remember, active, searchOnline) {
   updateChoices();
 }
 
-function featureCollection(section, items, {label, empty, defaultItem, remember = false, compact = Boolean(query.trim()), controls, subtitle, keepItem, candidates = items} = {}) {
+function featureCollection(section, items, {label, empty, defaultItem, remember = false, compact = Boolean(query.trim()), controls, subtitle, candidates = items, acceptPin} = {}) {
   const key = `${route}:${section}`;
   const saved = library.settings.featured[key];
-  const pinned = remember && saved?.item && (!keepItem || keepItem(saved.item)) ? saved.item : null;
+  const pinned = remember && saved?.item && (!acceptPin || acceptPin(saved.item)) ? saved.item : null;
   const item = items.find((entry) => featureId(entry) === saved?.id) || pinned || defaultItem || items[0];
   const [artwork, className] = featureLooks[route];
   const art = asset(artwork);
@@ -542,6 +546,7 @@ function stationCard(station, queue, useArtwork = false) {
   const card = element("li", "card");
   card.dataset.track = station.id;
   const area = element("button", "card-play");
+  area.dataset.resultId = station.id;
   area.type = "button";
   area.dataset.playTitle = station.title;
   area.setAttribute("aria-label", `Play ${station.title}`);
@@ -566,16 +571,17 @@ function stationCard(station, queue, useArtwork = false) {
   return card;
 }
 
-function stationGrid(list, ownArtwork) {
+function stationGrid(list, ownArtwork, queue = list) {
   const grid = element("ul", "station-grid");
   grid.setAttribute("role", "list");
-  for (const station of list) grid.append(stationCard(station, list, ownArtwork));
+  for (const station of list) grid.append(stationCard(station, queue, ownArtwork));
   return grid;
 }
 
 function resultRow(record, description, onOpen, actions, fallback) {
   const row = element("li", "result-row");
   const mainAction = element(typeof onOpen === "string" ? "a" : "button", "result-main");
+  mainAction.dataset.resultId = featureId(record);
   if (typeof onOpen === "string") {
     mainAction.href = onOpen;
     mainAction.target = "_blank";
@@ -608,6 +614,36 @@ function listOf(rows, emptyMessage) {
   list.setAttribute("role", "list");
   list.append(...rows);
   return list;
+}
+
+function visibleResults(items) {
+  return items.slice(0, detail?.limit ?? resultLimit);
+}
+
+function withLocalResults(local, key) {
+  const {items, firstPageCount = items.length} = catalogueResults;
+  return distinct([...items.slice(0, firstPageCount), ...local, ...items.slice(firstPageCount)], key);
+}
+
+function appendLoadMore(container, count, online = false) {
+  const limit = detail?.limit ?? resultLimit;
+  const hasLocal = count > limit;
+  const hasOnline = online && (catalogueResults.hasMore || catalogueSearchFailed);
+  if (!hasLocal && !hasOnline) return;
+  const label = !hasLocal && catalogueSearchFailed ? "Retry search" : "Load more";
+  const control = button(label, () => {
+    if (!hasLocal && searchController) return;
+    if (!hasLocal) {
+      searchCatalogue(catalogueResults.page + 1, limit + resultPageSize);
+      return;
+    }
+    if (detail) detail.limit += resultPageSize;
+    else resultLimit += resultPageSize;
+    render();
+  }, {className:"button small outlined results-more"});
+  control.id = "results-more";
+  control.setAttribute("aria-disabled", String(!hasLocal && Boolean(searchController)));
+  container.append(control);
 }
 
 function distinct(list, key = (item) => item.url) {
@@ -732,7 +768,8 @@ function radioPage() {
     page.append(featureCollection("radio", found, {label:"Featured favorite", empty:"Your favorite stations", controls:controls(found), candidates:favorites}));
     if (!found.length) page.append(blank(query ? "No favorites match that search." : "Save stations with the star to find them here.", query ? null :
       button("Browse stations", () => { location.hash = "stations"; }, {symbol:"arrow"})));
-    else page.append(stationGrid(found, false));
+    else page.append(stationGrid(visibleResults(found), false, found));
+    appendLoadMore(page, found.length);
     return page;
   }
 
@@ -747,12 +784,14 @@ function radioPage() {
   page.append(stationFilters());
   if (selected) {
     const local = stations.filter((item) => (!genre || hasStationGenre(item, genre.tags)) && matchesStation(item, term));
-    const found = distinct([...(remoteStations || []), ...local], (item) => item.title.toLowerCase()).slice(0, 90);
+    const found = withLocalResults(local, (item) => item.title.toLowerCase());
+    const shown = visibleResults(found);
     page.append(featureCollection("discover", found, {remember:true, compact:true, candidates:stations}));
     page.append(heading(term ? "Search results" : genre?.label || "All stations",
-      element("span","subtle", `${found.length} shown`)), statusLine());
-    if (found.length) page.append(stationGrid(found, false));
+      element("span","subtle", `${shown.length} shown`)), statusLine());
+    if (found.length) page.append(stationGrid(shown, false, found));
     else if (!searchController) page.append(blank("No stations found. Try another name or genre."));
+    appendLoadMore(page, found.length, true);
     return page;
   }
 
@@ -822,10 +861,12 @@ function chipplayerPage() {
   const discovering = chipSection === "discover";
   const libraryItems = chipSection === "downloads" ? library.downloads : library.favorites;
   const local = libraryItems.filter((item) => item.kind === "chip");
-  const tracks = discovering ? (searching ? remoteChips : chipFeatured) :
+  const tracks = discovering ? (searching ? catalogueResults.items : chipFeatured) :
     local.filter((item) => matches({...item, topic:item.detail}, query));
   const playable = tracks.filter((track) => track.engine);
-  const other = tracks.filter((track) => !track.engine);
+  const shown = visibleResults(tracks);
+  const visiblePlayable = shown.filter((track) => track.engine);
+  const other = shown.filter((track) => !track.engine);
   page.append(header("Chipplayer", externalLink("chiptune.app", chipPlayerSource), "Video game music and tracker modules from Chip Player JS."),
     tabs([["discover","Discover"], ["favorites","Favorites"], ["downloads","Downloads"]], chipSection, (value) => {
       chipSection = value;
@@ -838,8 +879,8 @@ function chipplayerPage() {
     candidates:discovering ? [...chipFeatured, ...local, ...library.downloads.filter((item) => item.kind === "chip")] : local,
     subtitle:(item) => item.id === "chip:juzbmz42" ? "Super Nintendo soundtrack · SPC" : item.detail}));
   if (discovering) page.append(heading(searching ? "Search results" : "Featured tracks"), statusLine());
-  if (playable.length) {
-    page.append(listOf(playable.map((item) => {
+  if (visiblePlayable.length) {
+    page.append(listOf(visiblePlayable.map((item) => {
       const download = library.downloads.find((entry) => entry.id === item.id);
       const description = [item.detail, download && (download.limited ? "Downloaded preview" : "Downloaded")].filter(Boolean).join(" · ");
       const row = playableRow(item, playable, description, [favoriteAction(item), ...episodeActions(item),
@@ -856,6 +897,7 @@ function chipplayerPage() {
     page.append(blank(searching ? "No matching tracks." : chipSection === "favorites" ? "Star a track to find it here." :
       chipSection === "downloads" ? "Download a track to listen offline." : "No tracks are available."));
   }
+  appendLoadMore(page, tracks.length, discovering && searching);
   return page;
 }
 
@@ -874,7 +916,7 @@ function playableRow(item, queue, description, actions = [copyAction(item)]) {
 function otrPage() {
   const page = document.createDocumentFragment();
   if (detail) {
-    const {source, recordings, error, filter, limit} = detail;
+    const {source, recordings, error, filter} = detail;
     const entries = recordings?.items.filter((item) => matches(item, filter)) || [];
     page.append(button("Back to Old Time Radio", back, {symbol:"back",className:"button small otr-back"}),
       header(recordings?.title || source.title, externalLink("Archive item", source.url), source.detail, source));
@@ -889,20 +931,16 @@ function otrPage() {
       page.append(blank("The Internet Archive restricts access to this item."));
     } else {
       page.append(heading(entries.length === 1 ? "1 recording" : `${entries.length} recordings`),
-        listOf(entries.slice(0, limit).map((item) => episodeRow(item, entries)),
+        listOf(visibleResults(entries).map((item) => episodeRow(item, entries)),
           filter ? "No recordings match this search." : "This item has no public audio files Antenna can play."));
-      if (entries.length > limit) {
-        const more = button("Show more recordings", () => { detail.limit += otrEpisodeLimit; render(); }, {className:"button small outlined otr-more"});
-        more.id = "otr-more";
-        page.append(more);
-      }
+      appendLoadMore(page, entries.length);
     }
     return page;
   }
 
   const term = query.trim();
   const local = term ? otrFeatured.filter((record) => matches(record, term)) : otrFeatured;
-  const results = distinct([...local, ...(otrResults?.items || [])]);
+  const results = distinct([...local, ...catalogueResults.items]);
   page.append(header("Old Time Radio", externalLink("Internet Archive", otrArchive),
     "Search for series and standalone episodes. Open a series to search its recordings."),
     tabs([["discover","Discover"], ["favorites","Favorites"], ["downloads","Downloads"]], otrSection, (value) => {
@@ -914,19 +952,23 @@ function otrPage() {
     const downloads = library.downloads.filter((item) => item.otr);
     const entries = downloads.filter((item) => matches({...item, topic:item.detail}, query));
     page.append(featureCollection(otrSection, entries, {label:"Featured recording", empty:"Downloaded recordings", candidates:downloads}),
-      listOf(entries.map((item) => episodeRow(item, entries, true)), "Downloaded radio episodes will appear here."));
+      listOf(visibleResults(entries).map((item) => episodeRow(item, entries, true)), "Downloaded radio episodes will appear here."));
+    appendLoadMore(page, entries.length);
     return page;
   }
   const seriesRow = (item) => resultRow(item, item.detail, () => openOtr(item), [favoriteAction(item), copyAction(item)], item.art);
   if (otrSection === "favorites") {
     const favorites = library.favorites.filter((item) => item.kind === "otr" || item.otr);
     const entries = favorites.filter((item) => matches({...item, topic:item.detail}, query));
-    const series = entries.filter((item) => item.kind === "otr");
+    const shown = visibleResults(entries);
+    const series = shown.filter((item) => item.kind === "otr");
     const recordings = entries.filter((item) => item.otr);
+    const visibleRecordings = shown.filter((item) => item.otr);
     page.append(featureCollection(otrSection, entries, {label:"Featured favorite", empty:"Your favorite series and recordings", candidates:favorites}));
     if (series.length) page.append(heading("Series"), listOf(series.map(seriesRow)));
-    if (recordings.length) page.append(heading("Recordings"), listOf(recordings.map((item) => episodeRow(item, recordings, true))));
+    if (visibleRecordings.length) page.append(heading("Recordings"), listOf(visibleRecordings.map((item) => episodeRow(item, recordings, true))));
     if (!entries.length) page.append(blank(term ? "No matching favorites." : "Star a series or recording to find it here."));
+    appendLoadMore(page, entries.length);
     return page;
   }
   page.append(featureCollection("discover", results, {label:"Featured series", remember:true, empty:"Discover Old Time Radio",
@@ -934,16 +976,10 @@ function otrPage() {
     subtitle:(item) => item.id === otrFeatured[0].id ? "Classic radio crime drama · Old Time Radio Researchers" : item.detail}));
   page.append(heading(term ? "Search results" : "Featured series"), statusLine());
   if (results.length || (!searchController && !networkMessage)) {
-    page.append(listOf(results.map(seriesRow),
+    page.append(listOf(visibleResults(results).map(seriesRow),
       "No matching series or recordings. Try a different title."));
   }
-  if (otrResults?.hasMore || (networkMessage && !searchController)) {
-    const more = button(networkMessage && !searchController ? "Try again" : "Load more results",
-      () => { if (!searchController) updateSearch((otrResults?.page || 0) + 1); }, {className:"button small outlined otr-more"});
-    more.id = "otr-more";
-    more.setAttribute("aria-disabled", String(Boolean(searchController)));
-    page.append(more);
-  }
+  appendLoadMore(page, results.length, Boolean(term));
   return page;
 }
 
@@ -962,11 +998,39 @@ function followedFeeds() {
   return distinct(library.follows.filter((source) => source.kind === "feed"), (source) => libraryKey(source.url));
 }
 
+function articleCutoff() {
+  return Date.now() - library.settings.signalDays * millisecondsPerDay;
+}
+
+function updateArticleHistory(days) {
+  library.settings.signalDays = days;
+  timelineController?.abort();
+  timelineController = null;
+  for (const entry of timelineFeeds.values()) entry.checked = 0;
+  if (onTimeline()) resultLimit = resultPageSize;
+}
+
+function refreshFeedHistory() {
+  if (navigator.onLine && !article && detail?.source.kind === "feed" && detail.days < library.settings.signalDays) {
+    void openFeed(detail.source, detail.useRelay, detail.rememberRelay);
+  }
+}
+
+function featuredSignalFeed(section, feeds = followedFeeds()) {
+  const candidates = distinct([...feeds, ...directory], (item) => libraryKey(item.url));
+  const preferred = feeds[0] || directory.find((item) => item.title === "Planet GNOME");
+  return query.trim() ? document.createDocumentFragment() :
+    featureCollection(section, candidates, {label:"Featured feed", empty:"Your newsfeed", defaultItem:preferred,
+      remember:true, acceptPin:(item) => item.kind === "feed"});
+}
+
 async function refreshTimeline(force = false) {
   if (!onTimeline() || !navigator.onLine || timelineController) return;
-  const feeds = followedFeeds().filter((source) => force || Date.now() - (timelineFeeds.get(libraryKey(source.url))?.checked || 0) > 300000);
+  const feeds = followedFeeds().filter((source) => force || Date.now() - (timelineFeeds.get(libraryKey(source.url))?.checked || 0) > feedFreshness);
   if (!feeds.length) return;
   const ticket = new AbortController();
+  const since = articleCutoff();
+  const days = library.settings.signalDays;
   timelineController = ticket;
   render();
   let index = 0;
@@ -975,10 +1039,10 @@ async function refreshTimeline(force = false) {
       const source = feeds[index++];
       const key = libraryKey(source.url);
       try {
-        const feed = await loadFeed(source, library.settings.relay || source.relay, ticket.signal);
-        if (!ticket.signal.aborted) timelineFeeds.set(key, {items:feed.items, checked:Date.now()});
+        const feed = await loadFeed(source, library.settings.relay || source.relay, ticket.signal, since);
+        if (!ticket.signal.aborted) timelineFeeds.set(key, {...feed, days, checked:Date.now()});
       } catch {
-        if (!ticket.signal.aborted) timelineFeeds.set(key, {items:timelineFeeds.get(key)?.items || [], checked:Date.now(), failed:true});
+        if (!ticket.signal.aborted) timelineFeeds.set(key, {items:[], ...timelineFeeds.get(key), checked:Date.now(), failed:true});
       }
     }
   }
@@ -999,23 +1063,22 @@ function selectSignalsSection(value) {
 function signalsTimeline() {
   const section = document.createDocumentFragment();
   const feeds = followedFeeds();
+  section.append(featuredSignalFeed("timeline", feeds));
   if (!feeds.length) {
-    section.append(featureCollection("timeline", [], {empty:"Your newsfeed"}), blank("Follow a feed to see its latest articles here.",
+    section.append(blank("Follow a feed to see its latest articles here.",
       button("Browse feeds", () => selectSignalsSection("discover"), {symbol:"search",className:"button small outlined"})));
     return section;
   }
-  const feedKeys = new Set(feeds.map((source) => libraryKey(source.url)));
-  const loaded = [...feedKeys].flatMap((feedKey) => {
-    const entry = timelineFeeds.get(feedKey);
-    return entry ? [{...entry, feedKey}] : [];
-  });
-  const articles = loaded.flatMap(({items, feedKey}) => items.map((item) => ({...item, feedKey, kind:"article"})))
+  const loaded = feeds.map((source) => timelineFeeds.get(libraryKey(source.url))).filter(Boolean);
+  const cutoff = articleCutoff();
+  const articles = loaded.flatMap(({items}) => items).filter((item) => articleIsRecent(item.date, cutoff))
     .map((item) => {
       const time = Date.parse(item.date);
       return {item, time:Number.isFinite(time) ? time : -Infinity};
     }).sort((a, b) => b.time - a.time).map(({item}) => item);
   const allArticles = distinct(articles, (item) => item.link || item.id);
-  const unique = allArticles.filter((item) => matches({...item, topic:item.publisher, tags:item.text.slice(0, 500)}, query));
+  const unique = query.trim() ? allArticles.filter((item) => matches({...item, topic:item.publisher}, query) ||
+    matches({...item, topic:item.publisher, tags:expandArticle(item).text.slice(0, 500)}, query)) : allArticles;
   const refresh = button("Refresh feeds", () => refreshTimeline(true), {symbol:"refresh",className:"button small outlined"});
   refresh.id = "timeline-refresh";
   refresh.setAttribute("aria-disabled", String(Boolean(timelineController) || !navigator.onLine));
@@ -1026,20 +1089,14 @@ function signalsTimeline() {
   const status = element("p", "status-line", message);
   status.hidden = !message;
   status.setAttribute("role", "status");
-  section.append(featureCollection("timeline", unique, {label:"Featured article", remember:true, empty:"Your newsfeed", candidates:allArticles,
-    keepItem:(item) => feedKeys.has(item.feedKey)}),
-    heading(query ? "Search results" : "Latest articles", refresh), status);
+  section.append(heading(query ? "Search results" : "Latest articles", refresh), status);
   if (unique.length) {
-    const list = listOf(unique.slice(0, timelineLimit).map((item) => articleRow(item, true)));
+    const list = listOf(visibleResults(unique).map((item) => articleRow(expandArticle(item), true)));
     list.classList.add("timeline-list");
     section.append(list);
-    if (unique.length > timelineLimit) {
-      const next = button("Show more articles", () => { timelineLimit += timelinePageSize; render(); }, {className:"button small outlined timeline-more"});
-      next.id = "timeline-more";
-      section.append(next);
-    }
+    appendLoadMore(section, unique.length);
   } else if (!timelineController) {
-    section.append(blank(query ? "No articles match this search." : "No articles are available from your followed feeds yet."));
+    section.append(blank(query ? "No articles match this search." : "No articles from your followed feeds are within your article history."));
   }
   return section;
 }
@@ -1071,46 +1128,53 @@ function signalsPage() {
     const downloads = library.downloads.filter((item) => item.kind !== "chip" && !item.otr);
     const entries = downloads.filter((item) => matches({...item, topic:item.detail}, query));
     page.append(featureCollection(section, entries, {label:"Featured download", empty:"Downloaded episodes", candidates:downloads}),
-      listOf(entries.map((item) => episodeRow(item, entries)), "Downloaded podcast episodes will appear here."));
+      listOf(visibleResults(entries).map((item) => episodeRow(item, entries)), "Downloaded podcast episodes will appear here."));
+    appendLoadMore(page, entries.length);
     return page;
   }
   if (section === "saved") {
     const saved = library.saved.filter((item) => matches(item, query));
-    page.append(featureCollection(section, saved, {label:"Featured saved article", empty:"Your reading list", candidates:library.saved}),
-      listOf(saved.map((item) => articleRow(item)), "Saved articles will appear here."));
+    page.append(featuredSignalFeed(section), listOf(visibleResults(saved).map((item) => articleRow(item)), "Saved articles will appear here."));
+    appendLoadMore(page, saved.length);
     return page;
   }
   if (section === "following") {
     const followed = library.follows.filter((item) => item.kind === kind);
     const subscribed = followed.filter((item) => matches(item, query));
-    page.append(featureCollection(section, subscribed, {label:isPodcast ? "Featured subscription" : "Featured publisher",
-      empty:isPodcast ? "Your podcast subscriptions" : "Publishers you follow", candidates:followed}), listOf(subscribed.map(feedRow), "Feeds you follow will appear here."));
+    page.append(featureCollection(section, subscribed, {label:isPodcast ? "Featured subscription" : "Featured feed",
+      empty:isPodcast ? "Your podcast subscriptions" : "Publishers you follow", candidates:followed}), listOf(visibleResults(subscribed).map(feedRow), "Feeds you follow will appear here."));
+    appendLoadMore(page, subscribed.length);
     return page;
   }
   if (isPodcast) {
     const local = featuredPodcasts.filter((item) => matches(item, query));
-    const results = distinct([...remotePodcasts, ...local], (item) => libraryKey(item.url));
+    const results = withLocalResults(local, (item) => libraryKey(item.url));
     page.append(featureCollection(section, results, {label:"Featured podcast", remember:true, empty:"Discover podcasts",
       candidates:[...featuredPodcasts, ...library.follows.filter((item) => item.kind === "podcast")]}),
       heading(query ? "Podcast results" : "Featured podcasts"), statusLine(),
-      listOf(results.map(feedRow), query ? "No podcasts matched. You can add a show by its RSS URL." : "Search for a show or add a podcast feed."));
+      listOf(visibleResults(results).map(feedRow), query ? "No podcasts matched. You can add a show by its RSS URL." : "Search for a show or add a podcast feed."));
+    appendLoadMore(page, results.length, Boolean(query.trim()));
     return page;
   }
   const showOnline = query.trim().length > 1;
   const online = showOnline ? button("Find more online", findOnline, {symbol:"search",className:"button small outlined"}) : null;
   const starter = ["BBC News", "Retro Dodo", "Planet GNOME", "Fedora Magazine", "Leeds City Council News", "Science Museum Blog", "Time Extension", "Grist"];
-  const local = query ? directory.filter((item) => matches(item, query)).slice(0, 100) :
-    starter.map((name) => directory.find((item) => item.title === name)).filter(Boolean);
+  const local = query ? directory.filter((item) => matches(item, query)) : distinct([
+    ...starter.map((name) => directory.find((item) => item.title === name)).filter(Boolean), ...directory], (item) => libraryKey(item.url));
   const seen = new Set(local.map((item) => libraryKey(item.url)));
   const additional = distinct(externalFeeds.filter((item) => !seen.has(libraryKey(item.url))), (item) => libraryKey(item.url));
-  page.append(featureCollection(section, [...additional, ...local], {label:"Featured publisher", remember:true, empty:"Your feed directory",
+  const results = [...additional, ...local];
+  const shown = visibleResults(results);
+  const visibleLocal = shown.slice(additional.length);
+  page.append(featureCollection(section, results, {label:"Featured feed", remember:true, empty:"Your feed directory",
     candidates:[...directory, ...followedFeeds()]}),
     heading(query ? "Feed results" : "Discover publishers", online), statusLine());
   if (additional.length) {
-    page.append(heading("Feedrule results"), listOf(additional.map(feedRow)));
-    if (local.length) page.append(heading("Antenna directory"));
+    page.append(heading("Feedrule results"), listOf(shown.slice(0, additional.length).map(feedRow)));
+    if (visibleLocal.length) page.append(heading("Antenna directory"));
   }
-  if (local.length || !additional.length) page.append(listOf(local.map(feedRow), "No feeds matched. Search online or add a feed URL."));
+  if (visibleLocal.length || !additional.length) page.append(listOf(visibleLocal.map(feedRow), "No feeds matched. Search online or add a feed URL."));
+  appendLoadMore(page, results.length);
   return page;
 }
 
@@ -1204,9 +1268,13 @@ function detailPage() {
     button(detail.useRelay ? "Try again" : source.kind === "feed" ? "Use relay for this feed" : "Try with feed relay",
       () => openFeed(source, true, source.kind === "feed" && !library.settings.relay), {symbol:"arrow"})));
   else if (source.kind === "podcast") {
-    page.append(listOf(feed.items.map((item) => episodeRow(item, feed.items)), "This feed has no episodes."));
+    page.append(listOf(visibleResults(feed.items).map((item) => episodeRow(item, feed.items)), "This feed has no episodes."));
+    appendLoadMore(page, feed.items.length);
   } else {
-    page.append(listOf(feed.items.map((item) => articleRow({...item,kind:"article"})), "This feed has no articles."));
+    const cutoff = articleCutoff();
+    const items = feed.items.filter((item) => articleIsRecent(item.date, cutoff));
+    page.append(listOf(visibleResults(items).map((item) => articleRow(expandArticle(item))), "This feed has no articles within your article history."));
+    appendLoadMore(page, items.length);
   }
   return page;
 }
@@ -1214,7 +1282,6 @@ function detailPage() {
 function render() {
   node("section-name").textContent = routes[route];
   main.dataset.section = route;
-  timelineObserver?.disconnect();
   const otrDetail = route === "otr" && detail;
   const label = otrDetail ? "Search within this item" :
     route === "otr" && otrSection === "downloads" ? "Search downloaded radio episodes" :
@@ -1232,12 +1299,12 @@ function render() {
     if (tab.dataset.nav === route) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
   });
-  const focusedControl = document.activeElement?.closest(".filters, .view-switch, .otr-more, #timeline-refresh, #timeline-more") && document.activeElement.id;
+  const focusedControl = document.activeElement?.closest(".filters, .view-switch, #results-more, #timeline-refresh") && document.activeElement.id;
   const focusedDownload = document.activeElement?.dataset.downloadId;
   const focusedFavorite = document.activeElement?.dataset.favoriteId;
   const focusedTab = document.activeElement?.dataset.sectionTab;
   const focusedArticle = document.activeElement?.dataset.articleId;
-  const previousResults = ["otr-more", "timeline-more"].includes(focusedControl) ? main.querySelectorAll(".result-main").length : null;
+  const previousResults = focusedControl === "results-more" ? new Set([...main.querySelectorAll("[data-result-id]")].map((item) => item.dataset.resultId)) : null;
   const body = route === "settings" ? settingsPage() :
     route === "chipplayer" ? chipplayerPage() :
     route === "otr" ? otrPage() :
@@ -1247,8 +1314,8 @@ function render() {
   if (view) main.dataset.view = view;
   else delete main.dataset.view;
   main.replaceChildren(body);
-  if (previousResults != null) {
-    const added = main.querySelectorAll(".result-main")[previousResults];
+  if (previousResults) {
+    const added = [...main.querySelectorAll("[data-result-id]")].find((item) => !previousResults.has(item.dataset.resultId));
     (added || node(focusedControl) || main).focus({preventScroll:!added});
   } else if (focusedControl) node(focusedControl)?.focus({preventScroll:true});
   else if (focusedDownload) {
@@ -1263,16 +1330,6 @@ function render() {
   else if (focusedArticle) {
     const control = [...main.querySelectorAll("[data-article-id]")].find((item) => item.dataset.articleId === focusedArticle);
     control?.focus({preventScroll:true});
-  }
-  const more = onTimeline() && node("timeline-more");
-  if (more && "IntersectionObserver" in window) {
-    timelineObserver = new IntersectionObserver((entries) => {
-      if (more.isConnected && entries.some(({isIntersecting}) => isIntersecting)) {
-        timelineLimit += timelinePageSize;
-        render();
-      }
-    }, {rootMargin:"0px 0px 80px 0px"});
-    timelineObserver.observe(more);
   }
   main.setAttribute("aria-busy","false");
   updateNowPlaying(player.track, player.playing, player.pendingChip?.track);
@@ -1292,6 +1349,7 @@ function back() {
     window.scrollTo(0, origin.scroll);
   }
   if (onTimeline()) void refreshTimeline();
+  else refreshFeedHistory();
   if (route === "otr") {
     input.value = query;
     main.focus({preventScroll:true});
@@ -1308,18 +1366,28 @@ function openArticle(item) {
 
 async function openFeed(source, useRelay = library.settings.relay || (source.kind === "feed" && followedSource(source)?.relay), rememberRelay = false) {
   detailController?.abort();
+  article = null;
+  const key = libraryKey(source.url);
+  const cached = source.kind === "feed" && timelineFeeds.get(key);
+  const days = library.settings.signalDays;
+  const reusable = cached?.title && (!navigator.onLine || !cached.failed && cached.days >= days && Date.now() - cached.checked <= feedFreshness);
+  if (reusable && !rememberRelay) {
+    detail = {source, feed:cached, days:cached.days, useRelay, limit:resultPageSize};
+    render();
+    window.scrollTo(0,0);
+    return;
+  }
   const ticket = new AbortController();
   detailController = ticket;
-  article = null;
-  detail = {source, loading:true};
+  detail = {source, loading:true, days, useRelay, rememberRelay};
   render();
   window.scrollTo(0,0);
   try {
-    const feed = await loadFeed(source, useRelay, ticket.signal);
+    const feed = await loadFeed(source, useRelay, ticket.signal, source.kind === "feed" ? articleCutoff() : undefined);
     if (ticket.signal.aborted) return;
-    detail = {source, feed, rememberRelay};
+    detail = {source, feed, days, useRelay, rememberRelay, limit:resultPageSize};
     if (source.kind === "feed" && knownFeed(source)) {
-      timelineFeeds.set(libraryKey(source.url), {items:feed.items, checked:Date.now()});
+      timelineFeeds.set(key, {...feed, days, checked:Date.now()});
       if (rememberRelay) {
         followedSource(source).relay = true;
         save();
@@ -1336,7 +1404,7 @@ async function openOtr(source) {
   detailController?.abort();
   const ticket = new AbortController();
   detailController = ticket;
-  detail = {source, filter:"", limit:otrEpisodeLimit};
+  detail = {source, filter:"", limit:resultPageSize};
   input.value = "";
   render();
   window.scrollTo(0,0);
@@ -1696,6 +1764,28 @@ function settingsPage() {
     settingsUpdateRow("catalogue", "Source library", "Refresh the bundled stations, podcasts and RSS directories.", () => checkSettingsUpdate("catalogue")));
 
   const feeds = settingsSection("RSS feeds");
+  const days = element("input");
+  days.type = "number";
+  days.min = "1";
+  days.step = "1";
+  days.required = true;
+  days.value = library.settings.signalDays;
+  days.setAttribute("aria-describedby", "signal-history-description");
+  days.addEventListener("change", () => {
+    const next = days.valueAsNumber;
+    if (!Number.isSafeInteger(next) || next < 1) {
+      days.value = library.settings.signalDays;
+      toast("Enter a whole number of days greater than zero.");
+      return;
+    }
+    if (next === library.settings.signalDays) return;
+    updateArticleHistory(next);
+    save({history:true});
+  });
+  const history = element("div", "settings-choices");
+  history.append(labeledField("Article history (days)", days));
+  const historyDescription = element("p", "settings-description", "Older dated articles are hidden in Signals. Undated articles remain available.");
+  historyDescription.id = "signal-history-description";
   const relay = element("input");
   relay.type = "checkbox";
   relay.checked = library.settings.relay;
@@ -1705,7 +1795,7 @@ function settingsPage() {
   relayCopy.append(element("strong", "", "Use the RSS2JSON feed relay"),
     element("span", "", "The relay receives the feed URL when Antenna requests a publisher’s feed."));
   relayLabel.append(relay, relayCopy);
-  feeds.append(relayLabel);
+  feeds.append(history, historyDescription, relayLabel);
 
   const about = settingsSection("About Antenna");
   const identity = element("div", "settings-about");
@@ -1734,6 +1824,7 @@ async function findOnline() {
     const results = await onlineFeeds(term, ticket.signal);
     if (ticket.signal.aborted) return;
     externalFeeds = results;
+    resultLimit = resultPageSize;
     networkMessage = results.length ? "" : "Feedrule found no English-language feeds for this search.";
   } catch {
     if (ticket.signal.aborted) return;
@@ -1742,53 +1833,58 @@ async function findOnline() {
   render();
 }
 
-function updateSearch(otrPageNumber = 1) {
+function searchCatalogue(pageNumber, nextLimit = resultLimit) {
+  const term = query.trim();
+  const radio = route === "stations";
+  const otr = route === "otr";
+  const chip = route === "chipplayer";
+  const search = radio ? (value, signal, page) => radioSearch(value, genre, signal, page) : featureSearches[route];
+  const ticket = new AbortController();
+  searchController = ticket;
+  networkMessage = otr ? "Searching the Internet Archive…" : "Searching…";
+  render();
+  searchTimer = setTimeout(async () => {
+    try {
+      const results = await search(term, ticket.signal, pageNumber);
+      if (ticket.signal.aborted) return;
+      const items = distinct([...catalogueResults.items, ...results.items], featureId);
+      const firstPageCount = pageNumber === 1 ? (nextLimit === resultPageSize ? items.length : 0) : catalogueResults.firstPageCount;
+      catalogueResults = {...results, page:pageNumber, items, firstPageCount};
+      catalogueSearchFailed = false;
+      networkMessage = "";
+      resultLimit = Math.max(resultLimit, nextLimit);
+    } catch {
+      if (ticket.signal.aborted) return;
+      catalogueSearchFailed = true;
+      if (chip) networkMessage = "Couldn’t search chiptune.app. Try again or open the catalogue directly.";
+      else if (otr) networkMessage = navigator.onLine ? "Couldn’t search the Internet Archive." : "Connect to the internet to search the archive.";
+      else networkMessage = radio ? "Using the saved station directory." : "Podcast search is unavailable. You can add a show by RSS URL.";
+    }
+    searchController = null;
+    render();
+  }, pageNumber === 1 ? 200 : 0);
+}
+
+function updateSearch() {
   searchController?.abort();
   searchController = null;
   onlineController?.abort();
   clearTimeout(searchTimer);
   externalFeeds = [];
-  remoteStations = null;
-  remotePodcasts = [];
-  remoteChips = [];
-  if (otrPageNumber === 1) otrResults = null;
+  resultLimit = resultPageSize;
+  catalogueResults = {items:[], hasMore:false, page:0};
+  catalogueSearchFailed = false;
   networkMessage = "";
-  const term = query.trim();
-  const radio = route === "stations";
-  const otr = route === "otr" && otrSection === "discover";
-  const chip = route === "chipplayer" && chipSection === "discover";
-  if (radio && (term || genre || showAll) || route === "podcasts" && term && podcastSection === "discover" || (otr || chip) && term) {
-    const ticket = new AbortController();
-    const selectedGenre = genre;
-    searchController = ticket;
-    networkMessage = otr ? "Searching the Internet Archive…" : "Searching…";
-    searchTimer = setTimeout(async () => {
-      try {
-        const results = chip ? await searchChips(term, ticket.signal) : otr ? await searchOtr(term, otrPageNumber, ticket.signal) :
-          radio ? await radioSearch(term, selectedGenre, ticket.signal) : await podcastSearch(term, ticket.signal);
-        if (ticket.signal.aborted) return;
-        if (chip) remoteChips = results;
-        else if (otr) otrResults = {...results, page:otrPageNumber, items:[...(otrResults?.items || []), ...results.items]};
-        else if (radio) remoteStations = results;
-        else remotePodcasts = results;
-        networkMessage = "";
-      } catch {
-        if (ticket.signal.aborted) return;
-        if (chip) networkMessage = "Couldn’t search chiptune.app. Try again or open the catalogue directly.";
-        else if (otr) networkMessage = navigator.onLine ? "Couldn’t search the Internet Archive." : "Connect to the internet to search the archive.";
-        else networkMessage = radio ? "Using the saved station directory." : "Podcast search is unavailable. You can add a show by RSS URL.";
-      }
-      searchController = null;
-      render();
-    },200);
-  }
-  render();
+  const section = {podcasts:podcastSection, otr:otrSection, chipplayer:chipSection}[route];
+  if (route === "stations" && (query.trim() || genre || showAll) || section === "discover" && query.trim()) {
+    searchCatalogue(1);
+  } else render();
 }
 
 function setQuery(value) {
   if (route === "otr" && detail) {
     detail.filter = value.trim();
-    detail.limit = otrEpisodeLimit;
+    detail.limit = resultPageSize;
     render();
     return;
   }
@@ -1798,7 +1894,6 @@ function setQuery(value) {
     detail = article = null;
   }
   query = value;
-  if (onTimeline()) timelineLimit = timelinePageSize;
   updateSearch();
   if (onTimeline()) void refreshTimeline();
 }
@@ -1811,10 +1906,7 @@ function navigate() {
   route = Object.hasOwn(routes,part) ? part : "stations";
   detailController?.abort();
   detail = article = articleReturn = null;
-  if (route === "signals") {
-    signalSection = "timeline";
-    timelineLimit = timelinePageSize;
-  }
+  if (route === "signals") signalSection = "timeline";
   query = input.value = "";
   genre = null;
   showAll = false;
@@ -1852,7 +1944,7 @@ function connectivity() {
   if (onTimeline()) {
     if (online) void refreshTimeline(true);
     else render();
-  }
+  } else if (online) refreshFeedHistory();
 }
 
 async function toggleFullscreen() {
@@ -1906,11 +1998,18 @@ window.addEventListener("storage", (event) => {
     const current = restore();
     const favorites = Array.isArray(current.favorites) ? current.favorites : [];
     const featured = {...current.settings?.featured};
+    const days = signalDays(current.settings?.signalDays);
+    const historyChanged = days !== library.settings.signalDays;
     const changed = JSON.stringify(favorites) !== JSON.stringify(library.favorites) ||
       JSON.stringify(featured) !== JSON.stringify(library.settings.featured);
     library.favorites = favorites;
     library.settings.featured = featured;
-    if (changed) render();
+    if (historyChanged) updateArticleHistory(days);
+    if (changed || historyChanged) render();
+    if (historyChanged) {
+      if (onTimeline()) void refreshTimeline();
+      else refreshFeedHistory();
+    }
   }
 });
 window.addEventListener("online",connectivity);
@@ -1948,7 +2047,7 @@ async function boot() {
     const preset = stations.find((station) => station.url === url) || normalizeStation({url,name:parameters.get("name") || new URL(url).hostname});
     if (preset) {
       showAll = true;
-      remoteStations = [preset];
+      catalogueResults.items = [preset];
       query = input.value = preset.title;
       render();
     }
