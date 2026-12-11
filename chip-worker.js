@@ -34,7 +34,12 @@ function requirePlayback(ok) {
   if (!ok) throw new Error("The chiptune format could not be decoded");
 }
 
-function renderer(core, engine, data, length, buffer) {
+function renderer(core, engine, tune, buffer, midi) {
+  if (midi) return midi.midiRenderer(core, tune, midi.bank, rate, buffer, trackLimit);
+  const length = tune.byteLength;
+  const data = core._malloc(length);
+  requirePlayback(data);
+  core.HEAPU8.set(tune, data);
   if (engine === "gme") {
     const reference = core._malloc(4);
     requirePlayback(core._gme_open_data(data, length, reference, rate) === 0);
@@ -156,12 +161,11 @@ async function encodeMp3(pcm, onProgress) {
   return new Blob(chunks).arrayBuffer();
 }
 
-function renderTune(core, tune, engine) {
-  const data = core._malloc(tune.byteLength);
+function renderTune(core, tune, engine, midi) {
   const blockBuffer = core._malloc(block * 8);
-  requirePlayback(data && blockBuffer);
-  core.HEAPU8.set(tune, data);
-  const source = renderer(core, engine, data, tune.byteLength, blockBuffer);
+  requirePlayback(blockBuffer);
+  const source = renderer(core, engine, tune, blockBuffer, midi);
+  const sampleScale = (source.gain ?? 1) * 32768;
   const duration = Math.min(source.duration > 0 ? source.duration : unknownLength, trackLimit);
   const frames = Math.ceil(duration * rate / 1000);
   const buffer = new ArrayBuffer(44 + frames * 4);
@@ -174,7 +178,7 @@ function renderTune(core, tune, engine) {
     requirePlayback(rendered > 0 && rendered <= length);
     if (source.float) {
       const floats = new Float32Array(core.HEAPU8.buffer, blockBuffer, rendered * 2);
-      for (let i = 0; i < floats.length; i++) pcm[offset * 2 + i] = Math.max(-32768, Math.min(32767, floats[i] * 32768));
+      for (let i = 0; i < floats.length; i++) pcm[offset * 2 + i] = Math.max(-32768, Math.min(32767, floats[i] * sampleScale));
     } else {
       pcm.set(new Int16Array(core.HEAPU8.buffer, blockBuffer, rendered * 2), offset * 2);
     }
@@ -192,14 +196,17 @@ function renderTune(core, tune, engine) {
 async function decodeTune(urls, engine) {
   const signal = AbortSignal.timeout(16000);
   const {default:createCore} = await import("./vendor/chip-player-js/chip-core.js");
+  const midi = engine === "midi" ? import("./midi-renderer.js?v=1").then(async (module) => ({
+    midiRenderer:module.midiRenderer, bank:await module.loadMidiSoundFont(),
+  })) : null;
   let core;
   let lastError;
   for (const url of urls) {
     try {
       core ??= createCore();
-      const [tune, decoder] = await Promise.all([readTune(url, signal), core]);
+      const [tune, decoder, instruments] = await Promise.all([readTune(url, signal), core, midi]);
       core = null;
-      return renderTune(decoder, tune, engine);
+      return renderTune(decoder, tune, engine, instruments);
     } catch (error) {
       signal.throwIfAborted();
       lastError = error;
@@ -224,6 +231,6 @@ self.onmessage = async ({data:{urls, engine, format, wav}}) => {
       self.postMessage({buffer, size:44 + pcm.byteLength, type:"audio/wav", limited}, [buffer]);
     }
   } catch (error) {
-    self.postMessage({error:error.message || "Chiptune decoding failed"});
+    self.postMessage({error:error?.message || String(error)});
   }
 };

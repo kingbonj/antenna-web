@@ -16,10 +16,12 @@ GAME_ROOTS = (
 )
 QUERIES = (*GAME_ROOTS, "Protracker mod", "Amiga mod", "ModArchive xm", "ModArchive s3m", "Ultimate Mod Collection",
            "Contemporary Tracker", "Impulsetracker", "Farbrausch", "High Voltage SID Collection", "Project AY",
+           "Gravis Ultrasound", "Game MIDI", "Demo MIDI", "Classical MIDI",
            "Super Mario", "Zelda", "Donkey Kong", "Kirby", "Metroid", "Mega Man", "Final Fantasy", "Chrono Trigger",
            "Castlevania", "F Zero", "Star Fox", "Streets of Rage", "Sonic", "Shinobi", "Contra", "Tetris", "Street Fighter",
            "Earthbound", "Secret of Mana", "Pokémon", "Doom", "Dune", "Lemmings", "Monkey Island", "Out Run", "Quake")
-PLAYABLE = {"ay", "gbs", "nsf", "nsfe", "spc", "it", "mod", "s3m", "xm", "vgm", "vgz", "gym", "s98", "dro", "sid", "v2m"}
+PLAYABLE = {"ay", "gbs", "nsf", "nsfe", "spc", "it", "mod", "s3m", "xm", "mid", "midi", "smf", "rmi",
+            "vgm", "vgz", "gym", "s98", "dro", "sid", "v2m"}
 OUTPUT = Path(__file__).resolve().parents[1] / "data/chip-catalogue.json"
 
 

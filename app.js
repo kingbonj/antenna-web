@@ -4,12 +4,12 @@ import {historyLimit, playbackHistory} from "./history.mjs?v=1";
 import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres, hasStationGenre,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=9";
-import {Player, formatTime} from "./player.js?v=21";
+import {Player, formatTime} from "./player.js?v=22";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
   fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder} from "./offline.js?v=3";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
 import {notificationPermission, requestNotifications, sendNotification} from "./notifications.js?v=2";
-import {chipPlayerSource, chipFeatured, searchChips, matchesChip, decodeChip, convertChipWav} from "./chiptunes.js?v=7";
+import {chipPlayerSource, chipFeatured, searchChips, matchesChip, restoreChipTrack, decodeChip, convertChipWav} from "./chiptunes.js?v=8";
 
 const node = (id) => document.getElementById(id);
 const main = node("content");
@@ -628,7 +628,7 @@ function featureCollection(section, items, {label, empty, defaultItem, remember 
   const key = `${route}:${section}`;
   const saved = library.settings.featured[key];
   const pinned = remember && saved?.item && (!acceptPin || acceptPin(saved.item)) ? saved.item : null;
-  const item = items.find((entry) => featureId(entry) === saved?.id) || pinned || defaultItem || items[0];
+  const item = items.find((entry) => featureId(entry) === saved?.id) || restoreChipTrack(pinned) || defaultItem || items[0];
   const [artwork, className] = featureLooks[route];
   const art = asset(artwork);
   const searchOnline = section === "discover" ? featureSearches[route] : null;
@@ -1062,7 +1062,7 @@ function chipplayerPage() {
   const discovering = chipSection === "discover";
   const showDownloads = chipSection === "downloads";
   const libraryItems = showDownloads ? library.downloads : library.favorites;
-  const local = libraryItems.filter((item) => item.kind === "chip");
+  const local = libraryItems.filter((item) => item.kind === "chip").map(restoreChipTrack);
   const tracks = discovering && searching ? catalogueResults.items :
     local.filter((item) => matchesChip(item, query));
   const playable = tracks.filter((track) => track.engine);

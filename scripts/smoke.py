@@ -40,6 +40,14 @@ def module_fixture():
     return bytes(header + pattern + bytes([96] * 32 + [160] * 32))
 
 
+def midi_fixture(percussion=False):
+    header = b"MThd" + pack(">IHHH", 6, 1, 2, 96)
+    tempo = bytes.fromhex("00 ff 51 03 07 a1 20 60 ff 51 03 0f 42 40 00 ff 2f 00")
+    status = "99" if percussion else "90"
+    melody = bytes.fromhex(f"00 {status} 23 64 60 23 00 00 24 64 60 24 00 00 ff 2f 00")
+    return header + b"".join(b"MTrk" + pack(">I", len(track)) + track for track in (tempo, melody))
+
+
 RSS = """<rss version="2.0"><channel><title>Test publisher</title><item>
 <title>First fixture article</title><guid>one</guid>
 <link>https://fixture.example/articles/one</link>
@@ -761,8 +769,9 @@ def chipplayer(browser, base, offline_audio):
     assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
     expect(page.locator("iframe")).to_have_count(0)
     page.get_by_role("searchbox", name="Search tracks, game titles or artists").fill("Tune")
-    expect(page.get_by_role("link", name="MIDI Tune Fixtures · MID", exact=True)).to_have_attribute("href", "https://chiptune.app/?play=fixture3")
-    expect(page.get_by_role("button", name="Download MIDI Tune", exact=True)).to_have_count(0)
+    expect(page.get_by_role("link", name="Open MIDI Tune on chiptune.app", exact=True)).to_have_attribute("href", "https://chiptune.app/?play=fixture3")
+    expect(page.get_by_role("button", name="Play MIDI Tune", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Download MIDI Tune", exact=True)).to_be_visible()
     for title in ("MIDI Tune", "Another MIDI Tune", "Working Tune"):
         page.get_by_role("button", name=f"Add {title} to favorites", exact=True).click()
         expect(page.get_by_role("button", name=f"Remove {title} from favorites", exact=True)).to_have_attribute("aria-pressed", "true")
@@ -816,12 +825,12 @@ def chipplayer(browser, base, offline_audio):
     expect(page.locator(".result-list .result-title")).to_have_text(["Working Tune", "Another MIDI Tune", "MIDI Tune"])
     page.get_by_role("button", name="Favorites", exact=True).click()
     expect(page.get_by_role("button", name="Play Working Tune", exact=True)).to_be_visible()
-    expect(page.get_by_role("link", name="Another MIDI Tune Fixtures · MID", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Play Another MIDI Tune", exact=True)).to_be_visible()
     page.get_by_role("button", name="Remove MIDI Tune from favorites", exact=True).click()
-    expect(page.get_by_role("link", name="MIDI Tune Fixtures · MID", exact=True)).to_have_count(0)
-    expect(page.get_by_role("link", name="Another MIDI Tune Fixtures · MID", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Play MIDI Tune", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name="Play Another MIDI Tune", exact=True)).to_be_visible()
     page.get_by_role("searchbox", name="Search favorite tracks").fill("Working")
-    expect(page.get_by_role("link", name="Another MIDI Tune Fixtures · MID", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name="Play Another MIDI Tune", exact=True)).to_have_count(0)
     page.get_by_role("button", name="Downloads", exact=True).click()
     page.get_by_role("button", name="Play Working Tune", exact=True).click()
     expect(page.locator("#audio")).to_have_attribute("src", re.compile(r"/downloaded/"))
@@ -839,6 +848,69 @@ def chipplayer(browser, base, offline_audio):
     page.get_by_role("link", name="History", exact=True).click()
     expect(page.locator(".result-title").first).to_have_text("Working Tune")
     expect(page.locator(".result-detail").first).to_contain_text("Chiptune")
+    page.close()
+
+
+def chip_midi(browser, base, offline_audio):
+    page = browser.new_page()
+    cors = {"Access-Control-Allow-Origin": "*"}
+    address = "https://chiptune.app/catalog/Fixtures/Fixture%20MIDI.mid"
+    drums = "https://chiptune.app/catalog/Fixtures/Fixture%20percussion.mid"
+    page.route("https://chiptune.app/api/search?*", lambda route: route.fulfill(headers=cors,
+        json={"items": [{"file": "Fixtures/Fixture MIDI.mid", "song_id": "smf-test", "href": address},
+                        {"file": "Fixtures/Fixture percussion.mid", "song_id": "smf-drums", "href": drums}]}))
+    config = json.dumps({"songId": "smf-test", "songPath": "Fixtures/Fixture MIDI.mid", "songUrl": address})
+    page.route("https://chiptune.app/?play=smf-test", lambda route: route.fulfill(headers=cors, content_type="text/html",
+        body=f"<script>window.__chipConfig = {config};</script>"))
+    page.route(address, lambda route: route.fulfill(body=midi_fixture(), content_type="audio/midi", headers=cors))
+    page.route(drums, lambda route: route.fulfill(body=midi_fixture(percussion=True), content_type="audio/midi", headers=cors))
+    page.goto(base + "#chipplayer", wait_until="domcontentloaded")
+    page.wait_for_function("navigator.serviceWorker.controller !== null")
+    assert not page.evaluate("caches.has('antenna-web-soundfonts-v1')")
+    page.get_by_role("searchbox", name="Search tracks, game titles or artists").fill("Fixture MIDI")
+    page.get_by_role("button", name="Play Fixture MIDI", exact=True).click()
+    expect(page.locator("#track-title")).to_have_text("Fixture MIDI", timeout=15000)
+    page.wait_for_function("document.querySelector('audio').currentTime > 0")
+    duration = page.locator("#audio").evaluate("audio => audio.duration")
+    assert 2.24 < duration < 2.26
+    audio = page.locator("#audio")
+    read_samples = """async (audio) => {
+      const bytes = await (await fetch(audio.src)).arrayBuffer();
+      return Array.from(new Int16Array(bytes, 44, 8192));
+    }"""
+    piano = audio.evaluate(read_samples)
+    assert 1000 < max(map(abs, piano)) < 32767
+    page.get_by_role("button", name="Play Fixture percussion", exact=True).click()
+    expect(page.locator("#track-title")).to_have_text("Fixture percussion")
+    page.wait_for_function("document.querySelector('audio').currentTime > 0")
+    percussion = audio.evaluate(read_samples)
+    assert max(map(abs, percussion)) > 1000 and percussion != piano
+    assert page.evaluate("caches.has('antenna-web-soundfonts-v1')")
+
+    page.evaluate("""() => {
+      const library = JSON.parse(localStorage.getItem('antenna-library-v1') || '{}');
+      library.favorites = [{id:'chip:smf-test', title:'Fixture MIDI', detail:'Fixtures · MID', kind:'chip',
+        url:'', engine:null, link:'https://chiptune.app/?play=smf-test'}];
+      localStorage.setItem('antenna-library-v1', JSON.stringify(library));
+    }""")
+    page.reload(wait_until="domcontentloaded")
+    page.get_by_role("button", name="Favorites", exact=True).click()
+    expect(page.get_by_role("button", name="Play Fixture MIDI", exact=True)).to_be_visible()
+    with page.expect_request("https://chiptune.app/?play=smf-test"):
+        page.get_by_role("button", name="Download Fixture MIDI", exact=True).click()
+    expect(page.get_by_role("button", name="Remove download of Fixture MIDI", exact=True)).to_be_visible(timeout=15000)
+    assert page.evaluate("""async () => {
+      const file = await caches.match('./downloaded/chip%3Asmf-test');
+      return file.headers.get('Content-Type') === 'audio/mpeg' && (await file.blob()).size < 50000;
+    }""")
+
+    page.context.set_offline(True)
+    page.reload(wait_until="domcontentloaded")
+    page.get_by_role("button", name="Downloads", exact=True).click()
+    page.get_by_role("button", name="Play Fixture MIDI", exact=True).click()
+    expect(page.locator("#audio")).to_have_attribute("src", re.compile(r"/downloaded/"))
+    if offline_audio:
+        page.wait_for_function("document.querySelector('audio').currentTime > 0")
     page.close()
 
 
@@ -1527,6 +1599,7 @@ def main():
                 signals_timeline(browser, base, root)
                 result_pagination(browser, base)
                 chipplayer(browser, base, offline_audio)
+                chip_midi(browser, base, offline_audio)
                 chip_game_search(browser, base)
                 chip_wav_conversion(browser, base, offline_audio)
                 featured_items(browser, base)

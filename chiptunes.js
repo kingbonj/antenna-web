@@ -10,6 +10,7 @@ let retryLiveCatalogueAfter = 0;
 const engines = {
   ay:"gme", gbs:"gme", nsf:"gme", nsfe:"gme", spc:"gme",
   it:"xmp", mod:"xmp", s3m:"xmp", xm:"xmp",
+  mid:"midi", midi:"midi", smf:"midi", rmi:"midi",
   vgm:"vgm", vgz:"vgm", gym:"vgm", s98:"vgm", dro:"vgm",
   sid:"sid", v2m:"v2m",
 };
@@ -28,6 +29,16 @@ export function chipTrack(item) {
   const title = file.slice(0, -extension.length - 1).replaceAll("_", " ").trim() || file;
   return {id:`chip:${item.song_id}`, title, kind:"chip", engine, url:engine ? rawUrl.href : "", link:link.href, cataloguePath:item.file,
     detail:[path.at(-1), extension.toUpperCase()].filter(Boolean).join(" · "), art:"./assets/electronic.webp"};
+}
+
+export function restoreChipTrack(item) {
+  if (item?.kind !== "chip" || item.engine || !/^chip:[a-z0-9_-]{3,24}$/i.test(item.id || "")) return item;
+  const extension = /(?:^| · )(mid|midi|smf|rmi)$/i.exec(item.detail || "")?.[1].toLowerCase();
+  if (!extension) return item;
+  if (item.cataloguePath && !/^(?:modarchive\.org|modland\.com)\//i.test(item.cataloguePath)) {
+    return {...item, engine:"midi", url:new URL(`catalog/${encodePath(item.cataloguePath)}`, chipPlayerSource).href};
+  }
+  return {...item, engine:"midi", url:new URL(`?play=${encodeURIComponent(item.id.slice(5))}`, chipPlayerSource).href, lookupMidi:true};
 }
 
 export const chipFeatured = [
@@ -110,7 +121,7 @@ async function gameTracks(rows, words, signal) {
 }
 
 function savedCatalogue() {
-  catalogueRequest ??= fetch("./data/chip-catalogue.json?v=1", {signal:AbortSignal.timeout(12000)}).then(async (response) => {
+  catalogueRequest ??= fetch("./data/chip-catalogue.json?v=2", {signal:AbortSignal.timeout(12000)}).then(async (response) => {
     if (!response.ok) throw new Error("Saved Chipplayer catalogue unavailable");
     return response.json();
   }).catch((error) => {
@@ -182,10 +193,38 @@ function chipAudioUrls(value) {
   return [url.href];
 }
 
+async function resolveSavedMidi(track, signal) {
+  const id = track.id.slice(5);
+  try {
+    const page = await fetch(track.url, {credentials:"omit", signal:AbortSignal.any([signal, AbortSignal.timeout(6500)])});
+    if (page.ok) {
+      // The share page publishes the file address as JSON. Read it without running its scripts.
+      const config = (await page.text()).match(/\bwindow\.__chipConfig\s*=\s*(\{[^\r\n]*?\});<\/script>/)?.[1];
+      if (config) {
+        const {songId, songPath, songUrl} = JSON.parse(config);
+        const source = songId === id && chipTrack({song_id:songId, file:songPath, href:songUrl});
+        if (source?.engine === "midi") return source.url;
+      }
+    }
+  } catch { signal.throwIfAborted(); }
+  const query = chipWords(track.title).join(" ");
+  try {
+    const {items} = await catalogueJson("search", {query, limit:100}, signal);
+    const source = chipTrack(items.find((item) => item.song_id === id));
+    if (source?.engine === "midi") return source.url;
+  } catch { signal.throwIfAborted(); }
+  const {tracks} = await savedCatalogue();
+  signal.throwIfAborted();
+  const entry = tracks.find(([songId]) => songId === id);
+  const source = entry && chipTrack({song_id:id, file:entry[1], href:entry[2] || new URL(`catalog/${encodePath(entry[1])}`, chipPlayerSource).href});
+  if (source?.engine !== "midi") throw new Error("The saved MIDI file could not be found");
+  return source.url;
+}
+
 function runChipWorker(message, signal, transfer = [], onProgress) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("./chip-worker.js?v=5", import.meta.url), {type:"module"});
-    const timeout = message.format === "mp3" ? 90000 : 35000;
+    const worker = new Worker(new URL("./chip-worker.js?v=6", import.meta.url), {type:"module"});
+    const timeout = message.format === "mp3" ? 90000 : message.engine === "midi" ? 55000 : 35000;
     const timer = setTimeout(() => finish(new Error("Chiptune took too long to process")), timeout);
     function finish(error, result) {
       clearTimeout(timer);
@@ -209,8 +248,9 @@ function runChipWorker(message, signal, transfer = [], onProgress) {
   });
 }
 
-export function decodeChip(track, signal, format = "wav") {
-  return runChipWorker({urls:chipAudioUrls(track.url), engine:track.engine, format}, signal);
+export async function decodeChip(track, signal, format = "wav") {
+  const url = track.lookupMidi ? await resolveSavedMidi(track, signal || AbortSignal.timeout(18000)) : track.url;
+  return runChipWorker({urls:chipAudioUrls(url), engine:track.engine, format}, signal);
 }
 
 export async function convertChipWav(audio, onProgress) {

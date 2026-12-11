@@ -1,14 +1,16 @@
 const cachePrefix = "antenna-web-shell-";
-const shell = cachePrefix + "v37";
+const shell = cachePrefix + "v38";
 const downloads = "antenna-web-downloads-v1";
 const artwork = "antenna-web-featured-artwork-v1";
+const soundFonts = "antenna-web-soundfonts-v1";
 const downloadDirectory = new URL("./downloaded/", self.registration.scope).href;
 const artworkDirectory = new URL("./assets/featured/", self.registration.scope).href;
-const chipCatalogue = new URL("./data/chip-catalogue.json?v=1", self.registration.scope).href;
-const appEntry = "./app.js?v=31";
+const chipCatalogue = new URL("./data/chip-catalogue.json?v=2", self.registration.scope).href;
+const midiSoundFont = new URL("./vendor/timgm6mb/TimGM6mb.sf2?v=1", self.registration.scope).href;
+const appEntry = "./app.js?v=32";
 const resources = [
   "./index.html", "./styles.css?v=20", appEntry, "./artwork.js?v=1", "./updates.js?v=2", "./notifications.js?v=2", "./offline.js?v=3",
-  "./ui.js?v=8", "./player.js?v=21", "./history.mjs?v=1", "./radio-metadata.js?v=1", "./sources.js?v=9", "./chiptunes.js?v=7", "./chip-worker.js?v=5", "./manifest.webmanifest",
+  "./ui.js?v=8", "./player.js?v=22", "./history.mjs?v=1", "./radio-metadata.js?v=1", "./sources.js?v=9", "./chiptunes.js?v=8", "./chip-worker.js?v=6", "./manifest.webmanifest",
   "./vendor/lamejs/lamejs.mjs",
   "./data/stations.json", "./data/feeds.json", "./data/podcasts.json",
   "./assets/icon-192.png?v=2", "./assets/icon-512.png?v=2", "./assets/icon-maskable.png", "./assets/apple-touch-icon.png",
@@ -65,7 +67,9 @@ self.addEventListener("fetch", (event) => {
   } else if (urls.has(request.url)) {
     event.respondWith(asset(request));
   } else if (request.url === chipCatalogue) {
-    event.respondWith(asset(request, true));
+    event.respondWith(asset(request, shell, true));
+  } else if (request.url === midiSoundFont) {
+    event.respondWith(asset(request, soundFonts, true));
   }
 });
 
@@ -99,8 +103,8 @@ async function navigate(request) {
   return await cache.match("./index.html") || Response.error();
 }
 
-async function asset(request, cacheOnDemand = false) {
-  const cache = await caches.open(shell);
+async function asset(request, cacheName = shell, cacheOnDemand = false) {
+  const cache = await caches.open(cacheName);
   const cached = await cache.match(request);
   if (cached) return cached;
   const response = await fetch(request);
