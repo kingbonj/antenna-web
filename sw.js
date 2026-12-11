@@ -1,10 +1,10 @@
 const cachePrefix = "antenna-web-shell-";
-const shell = cachePrefix + "v32";
+const shell = cachePrefix + "v33";
 const downloads = "antenna-web-downloads-v1";
 const artwork = "antenna-web-featured-artwork-v1";
 const downloadDirectory = new URL("./downloaded/", self.registration.scope).href;
 const artworkDirectory = new URL("./assets/featured/", self.registration.scope).href;
-const appEntry = "./app.js?v=26";
+const appEntry = "./app.js?v=27";
 const resources = [
   "./index.html", "./styles.css?v=18", appEntry, "./artwork.js?v=1", "./updates.js?v=2", "./notifications.js?v=1", "./offline.js?v=2",
   "./ui.js?v=7", "./player.js?v=17", "./sources.js?v=9", "./chiptunes.js?v=4", "./chip-worker.js?v=2", "./manifest.webmanifest",

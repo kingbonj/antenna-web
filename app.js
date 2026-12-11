@@ -945,7 +945,7 @@ function chipplayerPage() {
   const discovering = chipSection === "discover";
   const libraryItems = chipSection === "downloads" ? library.downloads : library.favorites;
   const local = libraryItems.filter((item) => item.kind === "chip");
-  const tracks = discovering ? (searching ? catalogueResults.items : chipFeatured) :
+  const tracks = discovering && searching ? catalogueResults.items :
     local.filter((item) => matches({...item, topic:item.detail}, query));
   const playable = tracks.filter((track) => track.engine);
   const shown = visibleResults(tracks);
@@ -962,7 +962,7 @@ function chipplayerPage() {
     empty:chipSection === "downloads" ? "Downloaded tracks" : "Your favorite tracks",
     candidates:discovering ? [...chipFeatured, ...local, ...library.downloads.filter((item) => item.kind === "chip")] : local,
     subtitle:(item) => item.id === "chip:juzbmz42" ? "Super Nintendo soundtrack · SPC" : item.detail}));
-  if (discovering) page.append(heading(searching ? "Search results" : "Featured tracks"), statusLine());
+  if (discovering) page.append(heading(searching ? "Search results" : "Favourite tracks"), statusLine());
   if (visiblePlayable.length) {
     page.append(listOf(visiblePlayable.map((item) => {
       const download = library.downloads.find((entry) => entry.id === item.id);
@@ -978,8 +978,8 @@ function chipplayerPage() {
       resultRow(item, item.detail, item.link, [favoriteAction(item), copyAction(item)]))));
   }
   if (!tracks.length && !networkMessage) {
-    page.append(blank(searching ? "No matching tracks." : chipSection === "favorites" ? "Star a track to find it here." :
-      chipSection === "downloads" ? "Download a track to listen offline." : "No tracks are available."));
+    page.append(blank(searching ? "No matching tracks." : chipSection === "downloads" ? "Download a track to listen offline." :
+      "Star a track to find it here."));
   }
   appendLoadMore(page, tracks.length, discovering && searching);
   return page;
