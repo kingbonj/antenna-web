@@ -50,27 +50,37 @@ export async function searchChips(query, signal, page = 1) {
   return {items:[...tracks.values()], hasMore:items.length === limit && limit < maximum};
 }
 
-export function decodeChip(track, signal) {
+function runChipWorker(message, signal, transfer = []) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("./chip-worker.js?v=2", import.meta.url), {type:"module"});
-    const timer = setTimeout(() => finish(new Error("Chiptune took too long to load")), 35000);
+    const worker = new Worker(new URL("./chip-worker.js?v=3", import.meta.url), {type:"module"});
+    const timeout = message.format === "mp3" ? 90000 : 35000;
+    const timer = setTimeout(() => finish(new Error("Chiptune took too long to process")), timeout);
     function finish(error, result) {
       clearTimeout(timer);
       worker.terminate();
-      signal.removeEventListener("abort", abort);
+      signal?.removeEventListener("abort", abort);
       if (error) reject(error);
       else resolve(result);
     }
     const abort = () => finish(signal.reason);
-    signal.addEventListener("abort", abort, {once:true});
+    signal?.addEventListener("abort", abort, {once:true});
     worker.onmessage = ({data}) => {
       if (data.error) finish(new Error(data.error));
       else finish(null, {
-        audio:new Blob([new Uint8Array(data.buffer, 0, data.size)], {type:"audio/wav"}), limited:data.limited,
+        audio:new Blob([new Uint8Array(data.buffer, 0, data.size)], {type:data.type}), limited:data.limited,
       });
     };
     worker.onerror = () => finish(new Error("Chiptune decoder unavailable"));
-    if (signal.aborted) abort();
-    else worker.postMessage({url:track.url, engine:track.engine});
+    if (signal?.aborted) abort();
+    else worker.postMessage(message, transfer);
   });
+}
+
+export function decodeChip(track, signal, format = "wav") {
+  return runChipWorker({url:track.url, engine:track.engine, format}, signal);
+}
+
+export async function convertChipWav(audio) {
+  const wav = await audio.arrayBuffer();
+  return (await runChipWorker({wav, format:"mp3"}, null, [wav])).audio;
 }

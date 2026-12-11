@@ -1,10 +1,9 @@
-import createCore from "./vendor/chip-player-js/chip-core.js";
-
 const rate = 44100;
 const block = 4096;
 const trackLimit = 360000;
 const unknownLength = 150000;
 const fileLimit = 16 * 1024 * 1024;
+const waveChunks = [[0, 0x52494646], [8, 0x57415645], [12, 0x666d7420], [36, 0x64617461]]; // RIFF, WAVE, fmt, data
 
 async function fetchTune(url) {
   const response = await fetch(url, {credentials:"omit", signal:AbortSignal.timeout(16000)});
@@ -98,7 +97,7 @@ function renderer(core, engine, data, length, buffer) {
 
 function waveHeader(buffer, size) {
   const view = new DataView(buffer);
-  for (const [offset, value] of [[0, 0x52494646], [8, 0x57415645], [12, 0x666d7420], [36, 0x64617461]]) {
+  for (const [offset, value] of waveChunks) {
     view.setUint32(offset, value);
   }
   view.setUint32(4, size + 36, true);
@@ -112,40 +111,90 @@ function waveHeader(buffer, size) {
   view.setUint32(40, size, true);
 }
 
-self.onmessage = async ({data:{url, engine}}) => {
+function waveSamples(buffer) {
+  const view = new DataView(buffer);
+  if (buffer.byteLength <= 44 || waveChunks.some(([offset, tag]) => view.getUint32(offset) !== tag) ||
+      view.getUint32(16, true) !== 16 || view.getUint16(20, true) !== 1 || view.getUint16(22, true) !== 2 ||
+      view.getUint32(24, true) !== rate || view.getUint16(34, true) !== 16) {
+    throw new Error("Unsupported Chipplayer WAV file");
+  }
+  const size = view.getUint32(40, true);
+  if (size !== buffer.byteLength - 44 || size % 4 || size > trackLimit * rate / 1000 * 4) {
+    throw new Error("Invalid Chipplayer WAV length");
+  }
+  return new Int16Array(buffer, 44);
+}
+
+async function encodeMp3(pcm) {
+  const {Mp3Encoder} = await import("./vendor/lamejs/lamejs.mjs");
+  const frameSize = 1152;
+  const left = new Int16Array(frameSize);
+  const right = new Int16Array(frameSize);
+  const encoder = new Mp3Encoder(2, rate, 128);
+  const chunks = [];
+  for (let start = 0; start < pcm.length; start += frameSize * 2) {
+    const count = Math.min(frameSize, (pcm.length - start) / 2);
+    for (let i = 0; i < count; i++) {
+      left[i] = pcm[start + i * 2];
+      right[i] = pcm[start + i * 2 + 1];
+    }
+    const chunk = encoder.encodeBuffer(left.subarray(0, count), right.subarray(0, count));
+    if (chunk.length) chunks.push(chunk);
+  }
+  chunks.push(encoder.flush());
+  return new Blob(chunks).arrayBuffer();
+}
+
+async function renderTune(url, engine) {
+  const [tune, core] = await Promise.all([fetchTune(url),
+    import("./vendor/chip-player-js/chip-core.js").then(({default:createCore}) => createCore())]);
+  const data = core._malloc(tune.byteLength);
+  const blockBuffer = core._malloc(block * 8);
+  requirePlayback(data && blockBuffer);
+  core.HEAPU8.set(tune, data);
+  const source = renderer(core, engine, data, tune.byteLength, blockBuffer);
+  const duration = Math.min(source.duration > 0 ? source.duration : unknownLength, trackLimit);
+  const frames = Math.ceil(duration * rate / 1000);
+  const buffer = new ArrayBuffer(44 + frames * 4);
+  const pcm = new Int16Array(buffer, 44);
+  let offset = 0;
+  while (offset < frames) {
+    const length = Math.min(block, frames - offset);
+    const rendered = source.render(length);
+    if (!rendered) break;
+    requirePlayback(rendered > 0 && rendered <= length);
+    if (source.float) {
+      const floats = new Float32Array(core.HEAPU8.buffer, blockBuffer, rendered * 2);
+      for (let i = 0; i < floats.length; i++) pcm[offset * 2 + i] = Math.max(-32768, Math.min(32767, floats[i] * 32768));
+    } else {
+      pcm.set(new Int16Array(core.HEAPU8.buffer, blockBuffer, rendered * 2), offset * 2);
+    }
+    offset += rendered;
+  }
+  if (!offset) throw new Error("No audio was decoded");
+  if (source.fade || duration === trackLimit) {
+    const samples = offset * 2;
+    const fadeSamples = Math.min(samples, rate * 3);
+    for (let i = 0; i < fadeSamples; i++) pcm[samples - fadeSamples + i] *= (fadeSamples - i - 1) / fadeSamples;
+  }
+  return {buffer, pcm:pcm.subarray(0, offset * 2), limited:duration === trackLimit && offset === frames};
+}
+
+self.onmessage = async ({data:{url, engine, format, wav}}) => {
   try {
-    const [tune, core] = await Promise.all([fetchTune(url), createCore()]);
-    const data = core._malloc(tune.byteLength);
-    const blockBuffer = core._malloc(block * 8);
-    requirePlayback(data && blockBuffer);
-    core.HEAPU8.set(tune, data);
-    const source = renderer(core, engine, data, tune.byteLength, blockBuffer);
-    const duration = Math.min(source.duration > 0 ? source.duration : unknownLength, trackLimit);
-    const frames = Math.ceil(duration * rate / 1000);
-    const buffer = new ArrayBuffer(44 + frames * 4);
-    const pcm = new Int16Array(buffer, 44);
-    let offset = 0;
-    while (offset < frames) {
-      const length = Math.min(block, frames - offset);
-      const rendered = source.render(length);
-      if (!rendered) break;
-      requirePlayback(rendered > 0 && rendered <= length);
-      if (source.float) {
-        const floats = new Float32Array(core.HEAPU8.buffer, blockBuffer, rendered * 2);
-        for (let i = 0; i < floats.length; i++) pcm[offset * 2 + i] = Math.max(-32768, Math.min(32767, floats[i] * 32768));
-      } else {
-        pcm.set(new Int16Array(core.HEAPU8.buffer, blockBuffer, rendered * 2), offset * 2);
-      }
-      offset += rendered;
+    if (wav) {
+      const buffer = await encodeMp3(waveSamples(wav));
+      self.postMessage({buffer, size:buffer.byteLength, type:"audio/mpeg"}, [buffer]);
+      return;
     }
-    if (!offset) throw new Error("No audio was decoded");
-    if (source.fade || duration === trackLimit) {
-      const samples = offset * 2;
-      const fadeSamples = Math.min(samples, rate * 3);
-      for (let i = 0; i < fadeSamples; i++) pcm[samples - fadeSamples + i] *= (fadeSamples - i - 1) / fadeSamples;
+    const {buffer, pcm, limited} = await renderTune(url, engine);
+    if (format === "mp3") {
+      const mp3 = await encodeMp3(pcm);
+      self.postMessage({buffer:mp3, size:mp3.byteLength, type:"audio/mpeg", limited}, [mp3]);
+    } else {
+      waveHeader(buffer, pcm.byteLength);
+      self.postMessage({buffer, size:44 + pcm.byteLength, type:"audio/wav", limited}, [buffer]);
     }
-    waveHeader(buffer, offset * 4);
-    self.postMessage({buffer, size:44 + offset * 4, limited:duration === trackLimit && offset === frames}, [buffer]);
   } catch (error) {
     self.postMessage({error:error.message || "Chiptune decoding failed"});
   }

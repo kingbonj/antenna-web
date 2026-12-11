@@ -59,22 +59,30 @@ function createDownloadStore(folder) {
       for (const file of old) if (file.name !== destination) await fs.rm(file.name, {force:true});
     },
     async read(id) {
-      const [file] = await find(id);
-      if (!file) return null;
-      const handle = await fs.open(file.name, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
-      try {
-        const stat = await handle.stat();
-        if (!stat.isFile() || stat.size < 1 || stat.size > limit) throw new Error("Invalid saved audio file");
-        const bytes = Buffer.allocUnsafe(stat.size);
-        let offset = 0;
-        while (offset < bytes.length) {
-          const {bytesRead} = await handle.read(bytes, offset, bytes.length - offset, offset);
-          if (!bytesRead) throw new Error("Saved audio file changed while reading");
-          offset += bytesRead;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const files = await find(id);
+        const file = (id.startsWith("chip:") && files.find(({extension}) => extension === "mp3")) || files[0];
+        if (!file) return null;
+        let handle;
+        try { handle = await fs.open(file.name, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)); }
+        catch (error) {
+          if (error.code === "ENOENT" && attempt === 0) continue;
+          throw error;
         }
-        return {bytes, type:audioTypes[file.extension]};
-      } finally {
-        await handle.close();
+        try {
+          const stat = await handle.stat();
+          if (!stat.isFile() || stat.size < 1 || stat.size > limit) throw new Error("Invalid saved audio file");
+          const bytes = Buffer.allocUnsafe(stat.size);
+          let offset = 0;
+          while (offset < bytes.length) {
+            const {bytesRead} = await handle.read(bytes, offset, bytes.length - offset, offset);
+            if (!bytesRead) throw new Error("Saved audio file changed while reading");
+            offset += bytesRead;
+          }
+          return {bytes, type:audioTypes[file.extension]};
+        } finally {
+          await handle.close();
+        }
       }
     },
     async remove(id) {

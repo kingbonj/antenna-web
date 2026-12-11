@@ -1,15 +1,18 @@
 """Exercise browser playback, discovery and offline features on a local subpath."""
 
 import argparse
+from base64 import b64encode
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
+from math import sin, tau
 from pathlib import Path
 import re
 from shutil import copytree, ignore_patterns
+from struct import pack
 from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -775,12 +778,23 @@ def chipplayer(browser, base, offline_audio):
     expect(page.locator("#audio")).to_have_attribute("src", re.compile(r"^blob:"))
     page.wait_for_function("document.querySelector('audio').currentTime > 0")
     expect(page.get_by_role("slider", name="Seek")).to_be_visible()
+    wav_size = page.locator("#audio").evaluate("async (audio) => (await (await fetch(audio.src)).blob()).size")
     page.get_by_role("button", name="Download Broken Tune", exact=True).click()
     expect(page.locator("#toast")).to_have_text("Couldn’t save this track for offline listening.")
     with page.expect_request(source + "valid.mod"):
         page.get_by_role("button", name="Download Working Tune", exact=True).click()
     expect(page.get_by_role("button", name="Remove download of Working Tune", exact=True)).to_be_visible()
     expect(page.locator("#play-pause")).to_have_accessible_name("Pause")
+    saved = page.evaluate("""async () => {
+      const cache = await caches.open('antenna-web-downloads-v1');
+      const record = JSON.parse(localStorage.getItem('antenna-offline-library-v1')).items[0];
+      const blob = await (await cache.match('./downloaded/chip%3Afixture1')).blob();
+      const bytes = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+      return {format:record.format, recordedSize:record.size, type:blob.type, size:blob.size, sync:[...bytes]};
+    }""")
+    assert saved["format"] == "mp3" and saved["type"] == "audio/mpeg"
+    assert saved["recordedSize"] == saved["size"] < wav_size * 0.11
+    assert saved["sync"][0] == 255 and saved["sync"][1] & 224 == 224
     layout_button(page, "Tile view").click()
     expect(page.locator(".result-list").first).to_have_css("display", "grid")
     page.get_by_role("link", name="Stations", exact=True).click()
@@ -810,6 +824,9 @@ def chipplayer(browser, base, offline_audio):
     expect(page.locator("#audio")).to_have_attribute("src", re.compile(r"/downloaded/"))
     if offline_audio:
         page.wait_for_function("document.getElementById('audio').currentTime > 0")
+        slider = page.get_by_role("slider", name="Seek")
+        slider.evaluate("input => { input.value = 4; input.dispatchEvent(new Event('input')); }")
+        page.wait_for_function("document.getElementById('audio').currentTime >= 4")
     assert len(held) == 2
     page.get_by_role("button", name="Remove download of Working Tune", exact=True).click()
     expect(page.get_by_text("Download a track to listen offline.")).to_be_visible()
@@ -820,6 +837,65 @@ def chipplayer(browser, base, offline_audio):
     expect(page.locator(".result-title").first).to_have_text("Working Tune")
     expect(page.locator(".result-detail").first).to_contain_text("Chiptune")
     page.close()
+
+
+def chip_wav_conversion(browser, base, offline_audio):
+    context = browser.new_context()
+    page = context.new_page()
+    page.goto(base + "#chipplayer", wait_until="domcontentloaded")
+    page.wait_for_function("navigator.serviceWorker.controller !== null")
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as output:
+        output.setparams((2, 2, 44100, 0, "NONE", "not compressed"))
+        tone = [int(sin(tau * 440 * i / 44100) * 6000) for i in range(4410)]
+        output.writeframes(b"".join(pack("<hh", sample, sample) for sample in tone) * 20)
+    wav = buffer.getvalue()
+    page.evaluate("""async (encoded) => {
+      const cache = await caches.open('antenna-web-downloads-v1');
+      const items = [];
+      for (const [id, title, contents] of [
+        ['chip:legacy', 'Legacy tune', Uint8Array.from(atob(encoded), char => char.charCodeAt(0))],
+        ['chip:invalid', 'Invalid tune', new Uint8Array([1, 2, 3])],
+      ]) {
+        await cache.put(`./downloaded/${encodeURIComponent(id)}`, new Response(contents, {headers:{'Content-Type':'audio/wav'}}));
+        items.push({id, title, kind:'chip', url:'https://gifx.co/music/fixture/valid.mod',
+          engine:'xmp', detail:'Tracker music', link:'https://chiptune.app/', size:contents.length, limited:id === 'chip:legacy'});
+      }
+      localStorage.setItem('antenna-offline-library-v1', JSON.stringify({items, revision:'legacy-fixture'}));
+    }""", b64encode(wav).decode())
+    context.set_offline(True)
+    page.reload(wait_until="domcontentloaded")
+    downloads = page.get_by_role("button", name="Downloads", exact=True)
+    downloads.click()
+    if offline_audio:
+        page.get_by_role("button", name="Play Legacy tune", exact=True).click()
+        page.wait_for_function("document.querySelector('audio').currentTime > 0")
+        current_source = page.locator("#audio").get_attribute("src")
+    page.get_by_role("button", name="Convert WAV downloads to MP3", exact=True).click()
+    expect(page.locator("#toast")).to_have_text("1 track converted to MP3. 1 WAV couldn’t be converted.")
+    if offline_audio:
+        expect(page.locator("#audio")).to_have_attribute("src", current_source)
+    records = page.evaluate("""async () => {
+      const library = JSON.parse(localStorage.getItem('antenna-offline-library-v1'));
+      const cache = await caches.open('antenna-web-downloads-v1');
+      return Promise.all(library.items.map(async ({id, size, limited, format}) => {
+        const file = await (await cache.match(`./downloaded/${encodeURIComponent(id)}`)).blob();
+        return {size, limited, format, type:file.type, bytes:file.size,
+          original:format ? [] : Array.from(new Uint8Array(await file.arrayBuffer()))};
+      }));
+    }""")
+    converted, invalid = records
+    assert converted["format"] == "mp3" and converted["type"] == "audio/mpeg" and converted["limited"]
+    assert converted["size"] == converted["bytes"] < len(wav) * 0.11
+    assert invalid["type"] == "audio/wav" and invalid["original"] == [1, 2, 3]
+    page.reload(wait_until="domcontentloaded")
+    downloads.click()
+    page.get_by_role("button", name="Play Legacy tune", exact=True).click()
+    expect(page.locator("#audio")).to_have_attribute("src", re.compile(r"/downloaded/"))
+    if offline_audio:
+        page.wait_for_function("document.querySelector('audio').currentTime > 0")
+        assert 2 <= page.locator("#audio").evaluate("audio => audio.duration") < 2.1
+    context.close()
 
 
 def copy_links(browser, base):
@@ -1334,6 +1410,7 @@ def main():
                 signals_timeline(browser, base, root)
                 result_pagination(browser, base)
                 chipplayer(browser, base, offline_audio)
+                chip_wav_conversion(browser, base, offline_audio)
                 featured_items(browser, base)
                 featured_artwork(browser, base, root)
                 featured_catalogue_search(browser, base)
@@ -1346,7 +1423,7 @@ def main():
                 browser.close()
             print(f"{args.engine}: discovery, genre search, live audio, stream recovery, favorites, feeds, fullscreen, list and tile views and offline cache checks passed")
             print(f"{args.engine}: Old Time Radio search, numbered episodes, favorites, artwork and offline downloads passed")
-            print(f"{args.engine}: Chipplayer browsing, artwork, favorites, audio handoff and offline downloads passed")
+            print(f"{args.engine}: Chipplayer browsing, artwork, favorites, playback, offline MP3 downloads and WAV conversion passed")
             if args.engine == "chromium":
                 print("chromium: station and player clipboard checks passed")
                 print("chromium: settings preferences, offline catalogue, and independent library and app updates passed")

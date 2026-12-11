@@ -4,12 +4,12 @@ import {historyLimit, playbackHistory} from "./history.mjs?v=1";
 import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres, hasStationGenre,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=9";
-import {Player, formatTime} from "./player.js?v=18";
+import {Player, formatTime} from "./player.js?v=19";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
-  fetchEpisode, saveEpisode, eraseEpisode, openDownloadFolder} from "./offline.js?v=2";
+  fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder} from "./offline.js?v=3";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
 import {notificationPermission, requestNotifications, sendNotification} from "./notifications.js?v=2";
-import {chipPlayerSource, chipFeatured, searchChips, decodeChip} from "./chiptunes.js?v=4";
+import {chipPlayerSource, chipFeatured, searchChips, decodeChip, convertChipWav} from "./chiptunes.js?v=5";
 
 const node = (id) => document.getElementById(id);
 const main = node("content");
@@ -94,6 +94,7 @@ const downloading = new Set();
 const removingDownloads = new Set();
 let clearingDownloads = false;
 let openingDownloadFolder = false;
+let convertingChipDownloads = false;
 const updateState = {app:{busy:false, message:"", build:null}, catalogue:{busy:false, message:""}};
 const workerRegistration = navigator.serviceWorker?.register("./sw.js", {updateViaCache:"none"}).catch(() => null);
 
@@ -978,12 +979,17 @@ function isDownloaded(item) {
   return library.downloads.some((entry) => entry.id === item.id);
 }
 
+function isChipWav(item) {
+  return item.kind === "chip" && item.format !== "mp3";
+}
+
 function episodeActions(item) {
   const share = copyAction(item);
   if (!item.url) return [share];
   const saved = isDownloaded(item);
   const downloadControl = action(saved ? "remove" : "download",
-    downloading.has(item.id) ? `Downloading ${item.title}` : saved ? `Remove download of ${item.title}` : `Download ${item.title}`,
+    downloading.has(item.id) ? `${saved ? "Converting" : "Downloading"} ${item.title}` :
+      saved ? `Remove download of ${item.title}` : `Download ${item.title}`,
     () => saved ? removeDownload(item) : download(item));
   downloadControl.dataset.downloadId = item.id;
   downloadControl.setAttribute("aria-disabled", String(clearingDownloads || downloading.has(item.id) || removingDownloads.has(item.id)));
@@ -1015,7 +1021,8 @@ function chipplayerPage() {
   const page = document.createDocumentFragment();
   const searching = Boolean(query.trim());
   const discovering = chipSection === "discover";
-  const libraryItems = chipSection === "downloads" ? library.downloads : library.favorites;
+  const showDownloads = chipSection === "downloads";
+  const libraryItems = showDownloads ? library.downloads : library.favorites;
   const local = libraryItems.filter((item) => item.kind === "chip");
   const tracks = discovering && searching ? catalogueResults.items :
     local.filter((item) => matches({...item, topic:item.detail}, query));
@@ -1035,10 +1042,17 @@ function chipplayerPage() {
     candidates:discovering ? [...chipFeatured, ...local, ...library.downloads.filter((item) => item.kind === "chip")] : local,
     subtitle:(item) => item.id === "chip:juzbmz42" ? "Super Nintendo soundtrack · SPC" : item.detail}));
   if (discovering) page.append(heading(searching ? "Search results" : "Favourite tracks"), statusLine());
+  if (showDownloads && (convertingChipDownloads || local.some(isChipWav))) {
+    const convert = button(convertingChipDownloads ? "Converting WAV downloads…" : "Convert WAV downloads to MP3",
+      convertChipDownloads, {symbol:"download", className:"button small outlined"});
+    convert.disabled = convertingChipDownloads || clearingDownloads || openingDownloadFolder;
+    page.append(heading("Offline tracks", convert));
+  }
   if (visiblePlayable.length) {
     page.append(listOf(visiblePlayable.map((item) => {
       const download = library.downloads.find((entry) => entry.id === item.id);
-      const description = [item.detail, download && (download.limited ? "Downloaded preview" : "Downloaded")].filter(Boolean).join(" · ");
+      const description = [item.detail, download && (download.limited ? "Downloaded preview" : "Downloaded"),
+        showDownloads && download && (isChipWav(download) ? "WAV" : "MP3")].filter(Boolean).join(" · ");
       const row = playableRow(item, playable, description, [favoriteAction(item), ...episodeActions(item),
         externalLink(`Open ${item.title} on chiptune.app`, item.link, true)]);
       row.classList.add("chip-result");
@@ -1605,13 +1619,13 @@ async function download(item) {
       library.downloads = currentDownloads(library.downloads);
       if (revision !== downloadRevision() || isDownloaded(item)) return false;
       toast(`Downloading ${label}…`);
-      const {audio, limited} = chip ? await decodeChip(item, AbortSignal.timeout(35000)) :
+      const {audio, limited} = chip ? await decodeChip(item, null, "mp3") :
         {audio:await fetchEpisode(item, (percent) => { if (percent != null) toast(`Downloading… ${percent}%`); })};
       return runDownloadWork(async () => {
         if (revision !== downloadRevision()) return false;
         await saveEpisode(item, audio);
         const record = {...item, text:"", size:audio.size};
-        if (chip) record.limited = limited;
+        if (chip) Object.assign(record, {format:"mp3", limited});
         const next = [record, ...currentDownloads(library.downloads).filter(({id}) => id !== item.id)];
         try { storeDownloads(next); }
         catch (error) {
@@ -1630,6 +1644,59 @@ async function download(item) {
     toast(error.message?.includes("120 MB") ? error.message : `Couldn’t save this ${label} for offline listening.`);
   } finally {
     downloading.delete(item.id);
+    render();
+  }
+}
+
+async function convertChipDownloads() {
+  if (convertingChipDownloads || clearingDownloads || openingDownloadFolder) return;
+  const ids = currentDownloads(library.downloads).filter(isChipWav).map(({id}) => id);
+  if (!ids.length) return;
+  convertingChipDownloads = true;
+  render();
+  let converted = 0;
+  let failed = 0;
+  try {
+    for (const id of ids) {
+      if (downloading.has(id) || removingDownloads.has(id)) continue;
+      downloading.add(id);
+      render();
+      try {
+        const changed = await runDownloadWork(async () => {
+          const revision = downloadRevision();
+          const item = currentDownloads(library.downloads).find((entry) => entry.id === id);
+          if (!item || !isChipWav(item)) return false;
+          const original = await offlineEpisode(id, {asBlob:true});
+          if (!original?.blob) throw new Error("Saved track unavailable");
+          const alreadyMp3 = original.blob.type === "audio/mpeg";
+          const audio = alreadyMp3 ? original.blob : await convertChipWav(original.blob);
+          return runDownloadWork(async () => {
+            const items = currentDownloads(library.downloads);
+            const current = items.find((entry) => entry.id === id);
+            if (revision !== downloadRevision() || !current || !isChipWav(current)) return false;
+            if (!alreadyMp3) await saveEpisode(current, audio);
+            const next = items.map((entry) => entry === current ? {...current, format:"mp3", size:audio.size} : entry);
+            try { storeDownloads(next); }
+            catch (error) {
+              if (!alreadyMp3) await saveEpisode(current, original.blob).catch(() => {});
+              throw error;
+            }
+            library.downloads = next;
+            if (window.antennaDesktop?.downloads && (!alreadyMp3 || !original.inCache)) {
+              await eraseCachedEpisode(id).catch(() => {});
+            }
+            return true;
+          });
+        }, id);
+        if (changed) converted++;
+      } catch { failed++; }
+      finally { downloading.delete(id); }
+    }
+    const summary = converted ? `${converted} ${converted === 1 ? "track" : "tracks"} converted to MP3.` : "";
+    const failure = failed ? `${failed} ${failed === 1 ? "WAV couldn’t" : "WAVs couldn’t"} be converted.` : "";
+    toast([summary, failure].filter(Boolean).join(" ") || "No WAV downloads to convert.");
+  } finally {
+    convertingChipDownloads = false;
     render();
   }
 }
@@ -1653,7 +1720,7 @@ async function removeDownload(item) {
 function deleteAllDownloads() {
   openDialog("Delete all downloads?", element("p", "", "Remove all episodes and chiptunes saved for offline listening."), [
     button("Delete all downloads", async () => {
-      if (clearingDownloads || downloading.size || removingDownloads.size) return;
+      if (clearingDownloads || convertingChipDownloads || downloading.size || removingDownloads.size) return;
       dialog.close();
       clearingDownloads = true;
       render();
@@ -1674,7 +1741,7 @@ function deleteAllDownloads() {
 }
 
 async function showDownloadFolder() {
-  if (openingDownloadFolder) return;
+  if (openingDownloadFolder || convertingChipDownloads) return;
   openingDownloadFolder = true;
   render();
   try {
@@ -1885,13 +1952,13 @@ function downloadsSettings() {
   const actions = element("div", "settings-notification-actions");
   if (window.antennaDesktop?.downloads) {
     const folder = button("Open download folder", showDownloadFolder, {symbol:"folder",className:"button small outlined"});
-    folder.disabled = openingDownloadFolder || clearingDownloads || Boolean(downloading.size || removingDownloads.size);
+    folder.disabled = openingDownloadFolder || clearingDownloads || convertingChipDownloads || Boolean(downloading.size || removingDownloads.size);
     actions.append(folder);
   } else {
     section.append(element("p", "", "Saved audio is available under Downloads in Podcasts, Old Time Radio and Chipplayer."));
   }
   const remove = button("Delete all downloads", deleteAllDownloads, {symbol:"remove",className:"button small outlined"});
-  remove.disabled = !count || clearingDownloads || Boolean(downloading.size || removingDownloads.size);
+  remove.disabled = !count || clearingDownloads || convertingChipDownloads || Boolean(downloading.size || removingDownloads.size);
   actions.append(remove);
   section.append(actions);
   return section;

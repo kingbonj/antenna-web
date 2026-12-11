@@ -92,18 +92,25 @@ export async function saveEpisode(episode, blob) {
   }
 }
 
-export async function offlineEpisode(id) {
+export async function offlineEpisode(id, {asBlob = false} = {}) {
   const file = await window.antennaDesktop?.downloads?.read(id).catch(() => null);
   if (file) return {blob:new Blob([file.bytes], {type:file.type})};
   const cache = await caches.open(downloadCache);
   const address = cacheKey(id);
   const response = await cache.match(address);
-  if (response) return navigator.serviceWorker.controller ? {url:address.href} : {blob:await response.blob()};
-  return null;
+  if (!response) return null;
+  // Keep a stable copy for playback while a legacy Chipplayer WAV may be replaced.
+  const legacyChip = id.startsWith("chip:") && response.headers.get("Content-Type") === "audio/wav";
+  return !asBlob && !legacyChip && navigator.serviceWorker.controller ? {url:address.href} :
+    {blob:await response.blob(), inCache:true};
 }
 
 export async function eraseEpisode(id) {
   await window.antennaDesktop?.downloads?.remove(id);
+  await eraseCachedEpisode(id);
+}
+
+export async function eraseCachedEpisode(id) {
   const cache = await caches.open(downloadCache);
   await cache.delete(cacheKey(id));
 }
@@ -118,7 +125,7 @@ export async function openDownloadFolder(episodes) {
       const key = cacheKey(episode.id);
       const response = await cache.match(key);
       if (!response) continue;
-      await writeDesktop(episode, await response.blob());
+      if (!await desktop.read(episode.id)) await writeDesktop(episode, await response.blob());
       await cache.delete(key);
     } catch { skipped++; }
   }
