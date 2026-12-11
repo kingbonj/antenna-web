@@ -768,6 +768,73 @@ def featured_items(browser, base):
     context.close()
 
 
+def featured_catalogue_search(browser, base):
+    context = browser.new_context()
+    page = context.new_page()
+    cors = {"Access-Control-Allow-Origin": "*"}
+    page.route("**/json/stations/search?*", lambda route: route.fulfill(headers=cors, json=[
+        {"name": "Remote Station", "url": "https://fixture.example/station.mp3"},
+    ]))
+    page.route("https://itunes.apple.com/search?*", lambda route: route.fulfill(headers=cors, json={"results": [
+        {"collectionName": "Remote Podcast", "feedUrl": "https://fixture.example/podcast.xml"},
+    ]}))
+    page.route("https://chiptune.app/api/search?*", lambda route: route.fulfill(headers=cors, json={"items": [
+        {"song_id": "remote123", "file": "Fixture/Remote Tune.mod", "href": "https://gifx.co/music/Remote%20Tune.mod"},
+    ]}))
+
+    def archive(route):
+        number = parse_qs(urlsplit(route.request.url).query)["page"][0]
+        route.fulfill(headers=cors, json={"response": {"numFound": 25, "docs": [
+            {"identifier": f"remote-series-{number}", "title": f"Remote Theatre {number}"},
+        ]}})
+
+    page.route("https://archive.org/advancedsearch.php?*", archive)
+    page.route("https://raw.githubusercontent.com/feedrule/indexer/output/topic/remote-publisher/feeds.opml", lambda route:
+        route.fulfill(headers=cors, content_type="text/xml", body='''<opml version="2.0"><body>
+            <outline title="Remote Publisher" xmlUrl="https://fixture.example/publisher.xml"/>
+        </body></opml>'''))
+    page.goto(base, wait_until="domcontentloaded")
+    picker = page.get_by_role("dialog", name="Choose featured item")
+    search = picker.get_by_role("searchbox", name="Search available items")
+    change = page.get_by_role("button", name="Change featured item", exact=True)
+    featured = page.locator(".hero h2")
+
+    def choose(label):
+        option = picker.locator(".feature-option").filter(has_text=label)
+        option.click()
+        expect(featured).to_have_text(label)
+
+    for tab, term in [("Stations", "Remote Station"), ("Podcasts", "Remote Podcast"), ("Chipplayer", "Remote Tune")]:
+        page.get_by_role("link", name=tab, exact=True).click()
+        expect(page.locator("main").get_by_text(term, exact=True)).to_have_count(0)
+        change.click()
+        search.fill(term)
+        choose(term)
+
+    page.get_by_role("link", name="Old Time Radio", exact=True).click()
+    change.click()
+    search.fill("Remote Theatre")
+    expect(picker.locator(".feature-option").filter(has_text="Remote Theatre 1")).to_be_visible()
+    picker.get_by_role("button", name="Load more results", exact=True).click()
+    choose("Remote Theatre 2")
+
+    page.get_by_role("link", name="Signals", exact=True).click()
+    page.get_by_role("button", name="Discover feeds", exact=True).click()
+    context.set_offline(True)
+    change.click()
+    search.fill("101 Cookbooks")
+    expect(picker.get_by_role("status")).to_have_text("You’re offline. Showing local matches.")
+    choose("101 Cookbooks")
+    context.set_offline(False)
+    change.click()
+    search.fill("Remote Publisher")
+    choose("Remote Publisher")
+    page.reload(wait_until="domcontentloaded")
+    page.get_by_role("button", name="Discover feeds", exact=True).click()
+    expect(featured).to_have_text("Remote Publisher")
+    context.close()
+
+
 def desktop_notifications(browser, base):
     context = browser.new_context(permissions=["notifications"])
     page = context.new_page()
@@ -934,6 +1001,7 @@ def main():
                 signals_timeline(browser, base, root)
                 chipplayer(browser, base, offline_audio)
                 featured_items(browser, base)
+                featured_catalogue_search(browser, base)
                 if args.engine == "chromium":
                     copy_links(browser, base)
                     settings_updates(browser, root)

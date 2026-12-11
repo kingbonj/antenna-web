@@ -374,14 +374,38 @@ const featureLooks = {
   otr:["otr-featured", "otr-hero"], podcasts:["podcast-featured", "podcast-hero"], signals:["signals-featured", "signals-hero"],
 };
 const featureId = (item) => item?.id || item?.url;
+const featureSearches = {
+  stations:(term, signal) => radioSearch(term, null, signal),
+  otr:(term, signal, page) => searchOtr(term, page, signal),
+  chipplayer:searchChips, podcasts:podcastSearch, signals:onlineFeeds,
+};
 
-function chooseFeatured(key, items, remember, active) {
+function chooseFeatured(key, items, remember, active, searchOnline) {
   const body = element("div", "feature-picker");
   const search = element("input");
   search.type = "search";
+  search.value = query.trim();
   const choices = element("div", "feature-choices");
+  const status = element("p", "status-line");
+  status.setAttribute("role", "status");
   const options = distinct(items.filter(featureId), featureId);
-  const closing = () => main.querySelector(".feature-change")?.focus({preventScroll:true});
+  const pageSize = 50;
+  let limit = pageSize;
+  let online = [];
+  let shown = 0;
+  let page = 0;
+  let hasMore = false;
+  let failed = false;
+  let pending;
+  let timer;
+  const more = button("Show more items", () => {
+    if (shown < matchingItems().length) {
+      limit += pageSize;
+      showChoices(true);
+    } else if (hasMore || failed) {
+      void searchCatalogue(search.value.trim(), page + 1);
+    }
+  }, {className:"button small outlined"});
   function commit(item) {
     if (item) library.settings.featured[key] = {id:featureId(item), ...(remember ? {item} : {})};
     else delete library.settings.featured[key];
@@ -392,35 +416,95 @@ function chooseFeatured(key, items, remember, active) {
     updateSearch();
     dialog.close();
   }
-  function showChoices() {
-    const results = options.filter((item) => matches({...item, topic:item.detail || item.topic || item.publisher}, search.value));
-    choices.replaceChildren(...results.slice(0, 50).map((item) => {
+  function matchingItems() {
+    const term = search.value.trim();
+    const local = options.filter((item) => key === "stations:discover" ? matchesStation(item, term) :
+      matches({...item, topic:item.detail || item.topic || item.publisher,
+        tags:item.kind === "article" ? item.text?.slice(0, 500) : item.tags}, term));
+    return distinct([...online, ...local], featureId);
+  }
+  function showChoices(focusNew = false) {
+    const results = matchingItems();
+    const previous = shown;
+    const focusedId = choices.contains(document.activeElement) && document.activeElement.dataset.featureId;
+    const buttons = results.slice(0, limit).map((item) => {
       const select = button(item.title, () => commit(item), {className:"feature-option", pressed:featureId(item) === featureId(active)});
+      select.dataset.featureId = featureId(item);
       if (item.detail || item.publisher) select.append(element("small", "", item.detail || item.publisher));
       return select;
-    }));
-    if (!results.length) choices.append(element("p", "subtle", "No matching items."));
-    if (results.length > 50) choices.append(element("p", "subtle", "Search to find more items."));
+    });
+    shown = buttons.length;
+    choices.replaceChildren(...buttons);
+    if (focusedId) buttons.find((control) => control.dataset.featureId === focusedId)?.focus({preventScroll:true});
+    const message = pending ? "Searching the online catalogue…" : failed ? "Online search is unavailable. Showing local matches." :
+      searchOnline && search.value.trim().length > 1 && !navigator.onLine ? "You’re offline. Showing local matches." :
+      !shown ? (searchOnline && search.value.trim().length < 2 ? "Enter at least two characters to search online." : "No matching items.") : "";
+    status.textContent = message;
+    status.hidden = !message;
+    more.hidden = shown === results.length && !hasMore && !failed;
+    more.disabled = Boolean(pending);
+    more.lastElementChild.textContent = shown < results.length ? "Show more items" : failed ? "Retry online search" : "Load more results";
+    if (focusNew) (buttons[previous] || (!more.hidden && more) || search).focus();
   }
-  search.addEventListener("input", showChoices);
-  body.append(labeledField("Search available items", search), choices);
-  showChoices();
-  dialog.addEventListener("close", closing, {once:true});
+  async function searchCatalogue(term, nextPage, ticket = new AbortController()) {
+    pending = ticket;
+    failed = false;
+    showChoices();
+    try {
+      const response = await searchOnline(term, ticket.signal, nextPage);
+      if (ticket.signal.aborted) return;
+      online = [...online, ...(Array.isArray(response) ? response : response.items)];
+      hasMore = Boolean(response.hasMore);
+      page = nextPage;
+    } catch {
+      if (ticket.signal.aborted) return;
+      failed = true;
+    }
+    pending = null;
+    showChoices(nextPage > 1);
+  }
+  function updateChoices() {
+    clearTimeout(timer);
+    pending?.abort();
+    pending = null;
+    online = [];
+    limit = pageSize;
+    page = 0;
+    hasMore = failed = false;
+    const term = search.value.trim();
+    if (searchOnline && term.length > 1 && navigator.onLine) {
+      const ticket = new AbortController();
+      pending = ticket;
+      timer = setTimeout(() => searchCatalogue(term, 1, ticket), 250);
+    }
+    showChoices();
+    choices.scrollTop = 0;
+  }
+  search.addEventListener("input", updateChoices);
+  body.append(labeledField("Search available items", search), status, choices, more);
+  dialog.addEventListener("close", () => {
+    clearTimeout(timer);
+    pending?.abort();
+    main.querySelector(".feature-change")?.focus({preventScroll:true});
+  }, {once:true});
   const reset = library.settings.featured[key] ? [button("Use default", () => commit(null))] : [];
   openDialog("Choose featured item", body, reset, () => search.focus());
+  updateChoices();
 }
 
-function featureCollection(section, items, {label, empty, defaultItem, remember = false, compact = Boolean(query.trim()), controls, subtitle, keepItem} = {}) {
+function featureCollection(section, items, {label, empty, defaultItem, remember = false, compact = Boolean(query.trim()), controls, subtitle, keepItem, candidates = items} = {}) {
   const key = `${route}:${section}`;
   const saved = library.settings.featured[key];
   const pinned = remember && saved?.item && (!keepItem || keepItem(saved.item)) ? saved.item : null;
   const item = items.find((entry) => featureId(entry) === saved?.id) || pinned || defaultItem || items[0];
   const [artwork, className] = featureLooks[route];
   const art = asset(artwork);
-  const change = (items.length || (!compact && pinned)) ? button(compact ? "Feature a result" : "Change", () => chooseFeatured(key, items, remember, item),
+  const searchOnline = section === "discover" ? featureSearches[route] : null;
+  const change = (candidates.length || items.length || searchOnline || (!compact && pinned)) ? button(compact ? "Feature a result" : "Change",
+    () => chooseFeatured(key, [...items, ...candidates, pinned], remember, item, searchOnline),
     {symbol:"list", title:compact ? "Feature a search result" : "Change featured item", className:"button small feature-change"}) : null;
   if (compact) return change || document.createDocumentFragment();
-  if (!item) return empty ? featuredBanner("", empty, "", art, [], `${className} empty-feature`) : document.createDocumentFragment();
+  if (!item) return empty ? featuredBanner("", empty, "", art, [change], `${className} empty-feature`) : document.createDocumentFragment();
   let actions;
   if (controls) actions = controls(item);
   else if (item.kind === "article") actions = [button("Read article", () => openArticle(item), {symbol:"arrow", className:"button primary"})];
@@ -641,8 +725,9 @@ function radioPage() {
   ];
   page.append(header(route === "favorites" ? "Favorites" : "Discover radio", add));
   if (route === "favorites") {
-    const found = library.favorites.filter((item) => item.kind === "radio" && matches(item, query));
-    page.append(featureCollection("radio", found, {label:"Featured favorite", empty:"Your favorite stations", controls:controls(found)}));
+    const favorites = library.favorites.filter((item) => item.kind === "radio");
+    const found = favorites.filter((item) => matches(item, query));
+    page.append(featureCollection("radio", found, {label:"Featured favorite", empty:"Your favorite stations", controls:controls(found), candidates:favorites}));
     if (!found.length) page.append(blank(query ? "No favorites match that search." : "Save stations with the star to find them here.", query ? null :
       button("Browse stations", () => { location.hash = "stations"; }, {symbol:"arrow"})));
     else page.append(stationGrid(found, false));
@@ -661,7 +746,7 @@ function radioPage() {
   if (selected) {
     const local = stations.filter((item) => (!genre || hasStationGenre(item, genre.tags)) && matchesStation(item, term));
     const found = distinct([...(remoteStations || []), ...local], (item) => item.title.toLowerCase()).slice(0, 90);
-    if (found.length) page.append(featureCollection("discover", found, {remember:true, compact:true}));
+    page.append(featureCollection("discover", found, {remember:true, compact:true, candidates:stations}));
     page.append(heading(term ? "Search results" : genre?.label || "All stations",
       element("span","subtle", `${found.length} shown`)), statusLine());
     if (found.length) page.append(stationGrid(found, false));
@@ -734,8 +819,9 @@ function chipplayerPage() {
   const searching = Boolean(query.trim());
   const discovering = chipSection === "discover";
   const libraryItems = chipSection === "downloads" ? library.downloads : library.favorites;
+  const local = libraryItems.filter((item) => item.kind === "chip");
   const tracks = discovering ? (searching ? remoteChips : chipFeatured) :
-    libraryItems.filter((item) => item.kind === "chip" && matches({...item, topic:item.detail}, query));
+    local.filter((item) => matches({...item, topic:item.detail}, query));
   const playable = tracks.filter((track) => track.engine);
   const other = tracks.filter((track) => !track.engine);
   page.append(header("Chipplayer", externalLink("chiptune.app", chipPlayerSource), "Video game music and tracker modules from Chip Player JS."),
@@ -747,6 +833,7 @@ function chipplayerPage() {
   page.append(featureCollection(chipSection, tracks, {label:"Featured track", remember:discovering,
     defaultItem:discovering && !searching ? chipFeatured[1] : null,
     empty:chipSection === "downloads" ? "Downloaded tracks" : "Your favorite tracks",
+    candidates:discovering ? [...chipFeatured, ...local, ...library.downloads.filter((item) => item.kind === "chip")] : local,
     subtitle:(item) => item.id === "chip:juzbmz42" ? "Super Nintendo soundtrack · SPC" : item.detail}));
   if (discovering) page.append(heading(searching ? "Search results" : "Featured tracks"), statusLine());
   if (playable.length) {
@@ -822,23 +909,26 @@ function otrPage() {
       updateSearch();
     }));
   if (otrSection === "downloads") {
-    const entries = library.downloads.filter((item) => item.otr && matches({...item, topic:item.detail}, query));
-    page.append(featureCollection(otrSection, entries, {label:"Featured recording", empty:"Downloaded recordings"}),
+    const downloads = library.downloads.filter((item) => item.otr);
+    const entries = downloads.filter((item) => matches({...item, topic:item.detail}, query));
+    page.append(featureCollection(otrSection, entries, {label:"Featured recording", empty:"Downloaded recordings", candidates:downloads}),
       listOf(entries.map((item) => episodeRow(item, entries, true)), "Downloaded radio episodes will appear here."));
     return page;
   }
   const seriesRow = (item) => resultRow(item, item.detail, () => openOtr(item), [favoriteAction(item), copyAction(item)], item.art);
   if (otrSection === "favorites") {
-    const entries = library.favorites.filter((item) => (item.kind === "otr" || item.otr) && matches({...item, topic:item.detail}, query));
+    const favorites = library.favorites.filter((item) => item.kind === "otr" || item.otr);
+    const entries = favorites.filter((item) => matches({...item, topic:item.detail}, query));
     const series = entries.filter((item) => item.kind === "otr");
     const recordings = entries.filter((item) => item.otr);
-    page.append(featureCollection(otrSection, entries, {label:"Featured favorite", empty:"Your favorite series and recordings"}));
+    page.append(featureCollection(otrSection, entries, {label:"Featured favorite", empty:"Your favorite series and recordings", candidates:favorites}));
     if (series.length) page.append(heading("Series"), listOf(series.map(seriesRow)));
     if (recordings.length) page.append(heading("Recordings"), listOf(recordings.map((item) => episodeRow(item, recordings, true))));
     if (!entries.length) page.append(blank(term ? "No matching favorites." : "Star a series or recording to find it here."));
     return page;
   }
-  page.append(featureCollection("discover", results, {label:"Featured series", remember:true,
+  page.append(featureCollection("discover", results, {label:"Featured series", remember:true, empty:"Discover Old Time Radio",
+    candidates:[...otrFeatured, ...library.favorites.filter((item) => item.kind === "otr")],
     subtitle:(item) => item.id === otrFeatured[0].id ? "Classic radio crime drama · Old Time Radio Researchers" : item.detail}));
   page.append(heading(term ? "Search results" : "Featured series"), statusLine());
   if (results.length || (!searchController && !networkMessage)) {
@@ -922,8 +1012,8 @@ function signalsTimeline() {
       const time = Date.parse(item.date);
       return {item, time:Number.isFinite(time) ? time : -Infinity};
     }).sort((a, b) => b.time - a.time).map(({item}) => item);
-  const unique = distinct(articles, (item) => item.link || item.id)
-    .filter((item) => matches({...item, topic:item.publisher, tags:item.text.slice(0, 500)}, query));
+  const allArticles = distinct(articles, (item) => item.link || item.id);
+  const unique = allArticles.filter((item) => matches({...item, topic:item.publisher, tags:item.text.slice(0, 500)}, query));
   const refresh = button("Refresh feeds", () => refreshTimeline(true), {symbol:"refresh",className:"button small outlined"});
   refresh.id = "timeline-refresh";
   refresh.setAttribute("aria-disabled", String(Boolean(timelineController) || !navigator.onLine));
@@ -934,7 +1024,7 @@ function signalsTimeline() {
   const status = element("p", "status-line", message);
   status.hidden = !message;
   status.setAttribute("role", "status");
-  section.append(featureCollection("timeline", unique, {label:"Featured article", remember:true, empty:"Your newsfeed",
+  section.append(featureCollection("timeline", unique, {label:"Featured article", remember:true, empty:"Your newsfeed", candidates:allArticles,
     keepItem:(item) => feedKeys.has(item.feedKey)}),
     heading(query ? "Search results" : "Latest articles", refresh), status);
   if (unique.length) {
@@ -976,27 +1066,30 @@ function signalsPage() {
     return page;
   }
   if (section === "downloads") {
-    const entries = library.downloads.filter((item) => item.kind !== "chip" && !item.otr && matches({...item, topic:item.detail}, query));
-    page.append(featureCollection(section, entries, {label:"Featured download", empty:"Downloaded episodes"}),
+    const downloads = library.downloads.filter((item) => item.kind !== "chip" && !item.otr);
+    const entries = downloads.filter((item) => matches({...item, topic:item.detail}, query));
+    page.append(featureCollection(section, entries, {label:"Featured download", empty:"Downloaded episodes", candidates:downloads}),
       listOf(entries.map((item) => episodeRow(item, entries)), "Downloaded podcast episodes will appear here."));
     return page;
   }
   if (section === "saved") {
     const saved = library.saved.filter((item) => matches(item, query));
-    page.append(featureCollection(section, saved, {label:"Featured saved article", empty:"Your reading list"}),
+    page.append(featureCollection(section, saved, {label:"Featured saved article", empty:"Your reading list", candidates:library.saved}),
       listOf(saved.map((item) => articleRow(item)), "Saved articles will appear here."));
     return page;
   }
   if (section === "following") {
-    const subscribed = library.follows.filter((item) => item.kind === kind && matches(item, query));
+    const followed = library.follows.filter((item) => item.kind === kind);
+    const subscribed = followed.filter((item) => matches(item, query));
     page.append(featureCollection(section, subscribed, {label:isPodcast ? "Featured subscription" : "Featured publisher",
-      empty:isPodcast ? "Your podcast subscriptions" : "Publishers you follow"}), listOf(subscribed.map(feedRow), "Feeds you follow will appear here."));
+      empty:isPodcast ? "Your podcast subscriptions" : "Publishers you follow", candidates:followed}), listOf(subscribed.map(feedRow), "Feeds you follow will appear here."));
     return page;
   }
   if (isPodcast) {
     const local = featuredPodcasts.filter((item) => matches(item, query));
     const results = distinct([...remotePodcasts, ...local], (item) => libraryKey(item.url));
-    page.append(featureCollection(section, results, {label:"Featured podcast", remember:true, empty:"Discover podcasts"}),
+    page.append(featureCollection(section, results, {label:"Featured podcast", remember:true, empty:"Discover podcasts",
+      candidates:[...featuredPodcasts, ...library.follows.filter((item) => item.kind === "podcast")]}),
       heading(query ? "Podcast results" : "Featured podcasts"), statusLine(),
       listOf(results.map(feedRow), query ? "No podcasts matched. You can add a show by its RSS URL." : "Search for a show or add a podcast feed."));
     return page;
@@ -1008,7 +1101,8 @@ function signalsPage() {
     starter.map((name) => directory.find((item) => item.title === name)).filter(Boolean);
   const seen = new Set(local.map((item) => libraryKey(item.url)));
   const additional = distinct(externalFeeds.filter((item) => !seen.has(libraryKey(item.url))), (item) => libraryKey(item.url));
-  page.append(featureCollection(section, [...additional, ...local], {label:"Featured publisher", remember:true, empty:"Your feed directory"}),
+  page.append(featureCollection(section, [...additional, ...local], {label:"Featured publisher", remember:true, empty:"Your feed directory",
+    candidates:[...directory, ...followedFeeds()]}),
     heading(query ? "Feed results" : "Discover publishers", online), statusLine());
   if (additional.length) {
     page.append(heading("Feedrule results"), listOf(additional.map(feedRow)));
