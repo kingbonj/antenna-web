@@ -50,9 +50,9 @@ export async function searchChips(query, signal, page = 1) {
   return {items:[...tracks.values()], hasMore:items.length === limit && limit < maximum};
 }
 
-function runChipWorker(message, signal, transfer = []) {
+function runChipWorker(message, signal, transfer = [], onProgress) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("./chip-worker.js?v=3", import.meta.url), {type:"module"});
+    const worker = new Worker(new URL("./chip-worker.js?v=4", import.meta.url), {type:"module"});
     const timeout = message.format === "mp3" ? 90000 : 35000;
     const timer = setTimeout(() => finish(new Error("Chiptune took too long to process")), timeout);
     function finish(error, result) {
@@ -65,7 +65,8 @@ function runChipWorker(message, signal, transfer = []) {
     const abort = () => finish(signal.reason);
     signal?.addEventListener("abort", abort, {once:true});
     worker.onmessage = ({data}) => {
-      if (data.error) finish(new Error(data.error));
+      if (data.progress != null) onProgress?.(data.progress);
+      else if (data.error) finish(new Error(data.error));
       else finish(null, {
         audio:new Blob([new Uint8Array(data.buffer, 0, data.size)], {type:data.type}), limited:data.limited,
       });
@@ -80,7 +81,7 @@ export function decodeChip(track, signal, format = "wav") {
   return runChipWorker({url:track.url, engine:track.engine, format}, signal);
 }
 
-export async function convertChipWav(audio) {
+export async function convertChipWav(audio, onProgress) {
   const wav = await audio.arrayBuffer();
-  return (await runChipWorker({wav, format:"mp3"}, null, [wav])).audio;
+  return (await runChipWorker({wav, format:"mp3"}, null, [wav], onProgress)).audio;
 }

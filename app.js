@@ -4,12 +4,12 @@ import {historyLimit, playbackHistory} from "./history.mjs?v=1";
 import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres, hasStationGenre,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=9";
-import {Player, formatTime} from "./player.js?v=19";
+import {Player, formatTime} from "./player.js?v=20";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
   fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder} from "./offline.js?v=3";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
 import {notificationPermission, requestNotifications, sendNotification} from "./notifications.js?v=2";
-import {chipPlayerSource, chipFeatured, searchChips, decodeChip, convertChipWav} from "./chiptunes.js?v=5";
+import {chipPlayerSource, chipFeatured, searchChips, decodeChip, convertChipWav} from "./chiptunes.js?v=6";
 
 const node = (id) => document.getElementById(id);
 const main = node("content");
@@ -94,7 +94,7 @@ const downloading = new Set();
 const removingDownloads = new Set();
 let clearingDownloads = false;
 let openingDownloadFolder = false;
-let convertingChipDownloads = false;
+let chipConversion = null;
 const updateState = {app:{busy:false, message:"", build:null}, catalogue:{busy:false, message:""}};
 const workerRegistration = navigator.serviceWorker?.register("./sw.js", {updateViaCache:"none"}).catch(() => null);
 
@@ -1017,6 +1017,43 @@ function externalLink(label, address, iconOnly = false) {
   return link;
 }
 
+function paintChipConversionProgress(meter, amount, percent) {
+  if (percent == null) {
+    amount.textContent = "Preparing WAV…";
+    meter.setAttribute("aria-describedby", amount.id);
+    return;
+  }
+  meter.removeAttribute("aria-describedby");
+  meter.value = percent;
+  amount.textContent = percent === 100 ? "Saving MP3…" : `${percent}%`;
+  if (percent === 100) meter.setAttribute("aria-valuetext", amount.textContent);
+}
+
+function chipConversionProgress() {
+  const {index, total, title, percent} = chipConversion;
+  const panel = element("div", "chip-conversion-progress");
+  const details = element("div", "chip-conversion-details");
+  const track = element("span", "", `Track ${index} of ${total} · ${title}`);
+  track.id = "chip-conversion-track";
+  const amount = element("span");
+  amount.id = "chip-conversion-amount";
+  amount.setAttribute("aria-hidden", "true");
+  const meter = element("progress");
+  meter.id = "chip-conversion-meter";
+  meter.max = 100;
+  meter.setAttribute("aria-labelledby", track.id);
+  paintChipConversionProgress(meter, amount, percent);
+  details.append(track, amount);
+  panel.append(details, meter);
+  return panel;
+}
+
+function updateChipConversionProgress(percent) {
+  chipConversion.percent = percent;
+  const meter = node("chip-conversion-meter");
+  if (meter) paintChipConversionProgress(meter, node("chip-conversion-amount"), percent);
+}
+
 function chipplayerPage() {
   const page = document.createDocumentFragment();
   const searching = Boolean(query.trim());
@@ -1042,11 +1079,13 @@ function chipplayerPage() {
     candidates:discovering ? [...chipFeatured, ...local, ...library.downloads.filter((item) => item.kind === "chip")] : local,
     subtitle:(item) => item.id === "chip:juzbmz42" ? "Super Nintendo soundtrack · SPC" : item.detail}));
   if (discovering) page.append(heading(searching ? "Search results" : "Favourite tracks"), statusLine());
-  if (showDownloads && (convertingChipDownloads || local.some(isChipWav))) {
-    const convert = button(convertingChipDownloads ? "Converting WAV downloads…" : "Convert WAV downloads to MP3",
+  if (showDownloads && (chipConversion || local.some(isChipWav))) {
+    const convert = button(chipConversion ? "Converting WAV downloads…" : "Convert WAV downloads to MP3",
       convertChipDownloads, {symbol:"download", className:"button small outlined"});
-    convert.disabled = convertingChipDownloads || clearingDownloads || openingDownloadFolder;
+    convert.id = "chip-convert";
+    convert.setAttribute("aria-disabled", String(Boolean(chipConversion || clearingDownloads || openingDownloadFolder)));
     page.append(heading("Offline tracks", convert));
+    if (chipConversion) page.append(chipConversionProgress());
   }
   if (visiblePlayable.length) {
     page.append(listOf(visiblePlayable.map((item) => {
@@ -1469,7 +1508,7 @@ function render() {
     if (tab.dataset.nav === route) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
   });
-  const focusedControl = document.activeElement?.closest(".filters, .view-switch, #results-more, #timeline-refresh, #history-clear") && document.activeElement.id;
+  const focusedControl = document.activeElement?.closest(".filters, .view-switch, #results-more, #timeline-refresh, #history-clear, #chip-convert") && document.activeElement.id;
   const focusedDownload = document.activeElement?.dataset.downloadId;
   const focusedFavorite = document.activeElement?.dataset.favoriteId;
   const focusedTab = document.activeElement?.dataset.sectionTab;
@@ -1490,6 +1529,8 @@ function render() {
   if (previousResults) {
     const added = [...main.querySelectorAll("[data-result-id]")].find((item) => !previousResults.has(item.dataset.resultId));
     (added || node(focusedControl) || main).focus({preventScroll:!added});
+  } else if (focusedControl === "chip-convert") {
+    (node(focusedControl) || main.querySelector('[data-section-tab="downloads"]') || main).focus({preventScroll:true});
   } else if (focusedControl) node(focusedControl)?.focus({preventScroll:true});
   else if (focusedDownload) {
     const control = [...main.querySelectorAll("[data-download-id]")].find((item) => item.dataset.downloadId === focusedDownload);
@@ -1649,16 +1690,15 @@ async function download(item) {
 }
 
 async function convertChipDownloads() {
-  if (convertingChipDownloads || clearingDownloads || openingDownloadFolder) return;
-  const ids = currentDownloads(library.downloads).filter(isChipWav).map(({id}) => id);
-  if (!ids.length) return;
-  convertingChipDownloads = true;
-  render();
+  if (chipConversion || clearingDownloads || openingDownloadFolder) return;
+  const downloads = currentDownloads(library.downloads).filter(isChipWav);
+  if (!downloads.length) return;
   let converted = 0;
   let failed = 0;
   try {
-    for (const id of ids) {
+    for (const [index, {id, title}] of downloads.entries()) {
       if (downloading.has(id) || removingDownloads.has(id)) continue;
+      chipConversion = {index:index + 1, total:downloads.length, title, percent:null};
       downloading.add(id);
       render();
       try {
@@ -1669,7 +1709,8 @@ async function convertChipDownloads() {
           const original = await offlineEpisode(id, {asBlob:true});
           if (!original?.blob) throw new Error("Saved track unavailable");
           const alreadyMp3 = original.blob.type === "audio/mpeg";
-          const audio = alreadyMp3 ? original.blob : await convertChipWav(original.blob);
+          const audio = alreadyMp3 ? original.blob : await convertChipWav(original.blob, updateChipConversionProgress);
+          updateChipConversionProgress(100);
           return runDownloadWork(async () => {
             const items = currentDownloads(library.downloads);
             const current = items.find((entry) => entry.id === id);
@@ -1696,7 +1737,7 @@ async function convertChipDownloads() {
     const failure = failed ? `${failed} ${failed === 1 ? "WAV couldn’t" : "WAVs couldn’t"} be converted.` : "";
     toast([summary, failure].filter(Boolean).join(" ") || "No WAV downloads to convert.");
   } finally {
-    convertingChipDownloads = false;
+    chipConversion = null;
     render();
   }
 }
@@ -1720,7 +1761,7 @@ async function removeDownload(item) {
 function deleteAllDownloads() {
   openDialog("Delete all downloads?", element("p", "", "Remove all episodes and chiptunes saved for offline listening."), [
     button("Delete all downloads", async () => {
-      if (clearingDownloads || convertingChipDownloads || downloading.size || removingDownloads.size) return;
+      if (clearingDownloads || downloading.size || removingDownloads.size) return;
       dialog.close();
       clearingDownloads = true;
       render();
@@ -1741,7 +1782,7 @@ function deleteAllDownloads() {
 }
 
 async function showDownloadFolder() {
-  if (openingDownloadFolder || convertingChipDownloads) return;
+  if (openingDownloadFolder || chipConversion) return;
   openingDownloadFolder = true;
   render();
   try {
@@ -1952,13 +1993,13 @@ function downloadsSettings() {
   const actions = element("div", "settings-notification-actions");
   if (window.antennaDesktop?.downloads) {
     const folder = button("Open download folder", showDownloadFolder, {symbol:"folder",className:"button small outlined"});
-    folder.disabled = openingDownloadFolder || clearingDownloads || convertingChipDownloads || Boolean(downloading.size || removingDownloads.size);
+    folder.disabled = openingDownloadFolder || clearingDownloads || Boolean(downloading.size || removingDownloads.size);
     actions.append(folder);
   } else {
     section.append(element("p", "", "Saved audio is available under Downloads in Podcasts, Old Time Radio and Chipplayer."));
   }
   const remove = button("Delete all downloads", deleteAllDownloads, {symbol:"remove",className:"button small outlined"});
-  remove.disabled = !count || clearingDownloads || convertingChipDownloads || Boolean(downloading.size || removingDownloads.size);
+  remove.disabled = !count || clearingDownloads || Boolean(downloading.size || removingDownloads.size);
   actions.append(remove);
   section.append(actions);
   return section;

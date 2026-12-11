@@ -125,13 +125,15 @@ function waveSamples(buffer) {
   return new Int16Array(buffer, 44);
 }
 
-async function encodeMp3(pcm) {
+async function encodeMp3(pcm, onProgress) {
   const {Mp3Encoder} = await import("./vendor/lamejs/lamejs.mjs");
   const frameSize = 1152;
   const left = new Int16Array(frameSize);
   const right = new Int16Array(frameSize);
   const encoder = new Mp3Encoder(2, rate, 128);
   const chunks = [];
+  let lastProgress = 0;
+  onProgress?.(lastProgress);
   for (let start = 0; start < pcm.length; start += frameSize * 2) {
     const count = Math.min(frameSize, (pcm.length - start) / 2);
     for (let i = 0; i < count; i++) {
@@ -140,6 +142,13 @@ async function encodeMp3(pcm) {
     }
     const chunk = encoder.encodeBuffer(left.subarray(0, count), right.subarray(0, count));
     if (chunk.length) chunks.push(chunk);
+    if (onProgress) {
+      const percent = Math.floor((start + count * 2) * 100 / pcm.length);
+      if (percent < 100 && percent >= lastProgress + 5) {
+        lastProgress = percent;
+        onProgress(percent);
+      }
+    }
   }
   chunks.push(encoder.flush());
   return new Blob(chunks).arrayBuffer();
@@ -183,7 +192,7 @@ async function renderTune(url, engine) {
 self.onmessage = async ({data:{url, engine, format, wav}}) => {
   try {
     if (wav) {
-      const buffer = await encodeMp3(waveSamples(wav));
+      const buffer = await encodeMp3(waveSamples(wav), (progress) => self.postMessage({progress}));
       self.postMessage({buffer, size:buffer.byteLength, type:"audio/mpeg"}, [buffer]);
       return;
     }

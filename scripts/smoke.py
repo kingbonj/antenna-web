@@ -840,7 +840,7 @@ def chipplayer(browser, base, offline_audio):
 
 
 def chip_wav_conversion(browser, base, offline_audio):
-    context = browser.new_context()
+    context = browser.new_context(viewport={"width": 320, "height": 640})
     page = context.new_page()
     page.goto(base + "#chipplayer", wait_until="domcontentloaded")
     page.wait_for_function("navigator.serviceWorker.controller !== null")
@@ -871,8 +871,48 @@ def chip_wav_conversion(browser, base, offline_audio):
         page.get_by_role("button", name="Play Legacy tune", exact=True).click()
         page.wait_for_function("document.querySelector('audio').currentTime > 0")
         current_source = page.locator("#audio").get_attribute("src")
+    page.evaluate("""() => {
+      window.conversionUpdates = [];
+      new MutationObserver(() => {
+        const meter = document.getElementById('chip-conversion-meter');
+        if (!meter) return;
+        const label = document.getElementById('chip-conversion-track').textContent;
+        const description = document.getElementById(meter.getAttribute('aria-describedby'))?.textContent;
+        window.conversionUpdates.push([label, meter.getAttribute('value'), description || meter.getAttribute('aria-valuetext')]);
+      }).observe(document.getElementById('content'), {subtree:true, childList:true, attributes:true, attributeFilter:['value']});
+      window.Worker = class extends Worker {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener('message', (event) => {
+            if (!event.isTrusted || !event.data.buffer) return;
+            event.stopImmediatePropagation();
+            window.deliverConvertedWav = () => this.dispatchEvent(new MessageEvent('message', {data:event.data}));
+          });
+        }
+      };
+    }""")
     page.get_by_role("button", name="Convert WAV downloads to MP3", exact=True).click()
+    progress = page.get_by_role("progressbar", name="Track 1 of 2 · Legacy tune")
+    page.wait_for_function("typeof window.deliverConvertedWav === 'function'")
+    expect(progress).to_be_visible()
+    expect(page.get_by_role("button", name="Converting WAV downloads…", exact=True)).to_be_disabled()
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    percent = int(progress.get_attribute("value"))
+    assert 0 < percent < 100
+    expect(page.locator("#chip-conversion-amount")).to_have_text(f"{percent}%")
+    page.get_by_role("link", name="Stations", exact=True).click()
+    expect(progress).to_have_count(0)
+    page.get_by_role("link", name="Chipplayer", exact=True).click()
+    downloads.click()
+    expect(progress).to_have_attribute("value", str(percent))
+    page.evaluate("window.deliverConvertedWav()")
     expect(page.locator("#toast")).to_have_text("1 track converted to MP3. 1 WAV couldn’t be converted.")
+    expect(page.get_by_role("progressbar")).to_have_count(0)
+    updates = page.evaluate("window.conversionUpdates")
+    percentages = [int(value) for label, value, _ in updates if label.startswith("Track 1 of 2") and value is not None]
+    assert percentages == sorted(percentages) and len(set(percentages)) > 2 and percentages[-1] == 100
+    assert ["Track 1 of 2 · Legacy tune", "100", "Saving MP3…"] in updates
+    assert ["Track 2 of 2 · Invalid tune", None, "Preparing WAV…"] in updates
     if offline_audio:
         expect(page.locator("#audio")).to_have_attribute("src", current_source)
     records = page.evaluate("""async () => {
