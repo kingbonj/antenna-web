@@ -1,11 +1,13 @@
 """Refresh the browser fallback from public Chip Player JS search and sitemap metadata."""
 
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
 from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import Request, urlopen
+from unicodedata import normalize
 from xml.etree import ElementTree
 
 
@@ -23,6 +25,16 @@ QUERIES = (*GAME_ROOTS, "Protracker mod", "Amiga mod", "ModArchive xm", "ModArch
 PLAYABLE = {"ay", "gbs", "nsf", "nsfe", "spc", "it", "mod", "s3m", "xm", "mid", "midi", "smf", "rmi",
             "vgm", "vgz", "gym", "s98", "dro", "sid", "v2m"}
 OUTPUT = Path(__file__).resolve().parents[1] / "data/chip-catalogue.json"
+ALBUM_OUTPUT = OUTPUT.with_name("chip-game-listings.json")
+ALBUM_TITLES = ("Chrono Trigger", "Tetris", "Battle Pinball", "The Legend of Zelda", "A Link to the Past", "Ocarina of Time",
+                "Super Mario World", "Super Mario Bros 3", "Super Mario Kart", "Donkey Kong Country", "Kirby Super Star",
+                "Mega Man 2", "Mega Man X", "Castlevania", "Super Castlevania IV", "Super Metroid", "Metroid",
+                "Final Fantasy VI", "Final Fantasy IV", "Final Fantasy VII", "EarthBound", "Secret of Mana", "F Zero",
+                "Star Fox", "Streets of Rage", "Streets of Rage 2", "Sonic the Hedgehog", "Sonic the Hedgehog 2",
+                "Sonic the Hedgehog 3", "Shinobi", "Contra", "Street Fighter II", "Pokémon Red", "Doom", "Dune",
+                "Lemmings", "The Secret of Monkey Island", "Monkey Island 2", "Out Run", "Quake", "Time",
+                "Banjo Kazooie", "Super Mario 64", "Mario Kart 64", "GoldenEye 007", "Perfect Dark", "Yoshi's Island",
+                "Donkey Kong Country 2", "Sonic CD", "Final Fantasy IX", "Pokémon Gold", "Metroid II", "Mega Man X2")
 
 
 def read(url):
@@ -45,6 +57,43 @@ def write_catalogue(games, tracks):
         return ",\n".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) for row in rows)
 
     OUTPUT.write_text(f'{{"games":[\n{entries(games)}\n],"tracks":[\n{entries(tracks)}\n]}}\n', encoding="utf-8")
+
+
+def normalized_title(title):
+    return "".join(c for c in normalize("NFKD", title.casefold()) if c.isalnum())
+
+
+def game_listing(path):
+    params = urlencode({"path": path}, quote_via=quote)
+    entries = json.loads(read(f"{SOURCE}api/browse?{params}"))
+    return path, [{key: row[key] for key in ("path", "type", "songId", "href") if key in row}
+                  for row in entries if row["type"] in ("file", "directory")]
+
+
+def refresh_game_listings():
+    games = json.loads(OUTPUT.read_text(encoding="utf-8"))["games"]
+    candidates = []
+    for path in games:
+        title = path.rsplit("/", 1)[-1]
+        short = re.sub(r"\s+\([^)]*\)$", "", title)
+        candidates.append((path, normalized_title(title), normalized_title(short)))
+    selected = set()
+    for title in ALBUM_TITLES:
+        term = normalized_title(title)
+        matches = []
+        for path, full, short in candidates:
+            if term in (full, short) or (len(term) > 8 and term in short):
+                matches.append((3 if term == full else 2 if term == short else 1, path))
+        matches.sort(key=lambda item: (-item[0], item[1].startswith(("Game MIDI/", "Game Mods/")), item[1]))
+        selected.update(path for _, path in matches[:4])
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        listings = {path: rows for path, rows in pool.map(game_listing, sorted(selected)) if rows}
+    if not listings:
+        raise RuntimeError("The catalogue did not contain any game listings")
+    lines = (f'{json.dumps(path, ensure_ascii=False)}:{json.dumps(rows, ensure_ascii=False, separators=(",", ":"))}'
+             for path, rows in listings.items())
+    ALBUM_OUTPUT.write_text("{\n" + ",\n".join(lines) + "\n}\n", encoding="utf-8")
+    print(f"Saved {len(listings):,} complete game directories to {ALBUM_OUTPUT.name}")
 
 
 def main():
@@ -77,4 +126,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--game-listings", action="store_true", help="Refresh complete listings for selected game folders")
+    args = parser.parse_args()
+    refresh_game_listings() if args.game_listings else main()

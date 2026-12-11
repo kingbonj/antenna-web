@@ -190,6 +190,14 @@ main[data-view=tiles] .result-actions{justify-content:flex-end;flex-wrap:wrap;pa
 @keyframes chip-loading{to{transform:rotate(1turn)}}
 main[data-view=tiles] .playable-result .result-main{flex-direction:row;align-items:flex-start;gap:8px;padding:11px}
 main[data-view=tiles] .playable-result .result-main>span{padding:0}
+.chip-track-copy{display:grid;flex:1;min-width:0}
+.chip-track-meta{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:6px}
+.chip-track-game{width:fit-content;min-height:24px;border:0;padding:0;background:none;color:var(--accent);font-size:13px;text-align:left;overflow-wrap:anywhere;text-decoration:underline;text-underline-offset:2px}
+.chip-track-meta .result-detail::before{content:"·";margin-right:6px}
+.playable-result .chip-track-meta{margin-left:46px}
+main[data-view=tiles] .chip-track-meta{margin-inline:11px}
+main[data-view=tiles] .playable-result .chip-track-meta{margin-left:53px}
+main[data-view=tiles] .chip-track-copy .result-main{padding-bottom:0}
 .result-list+.section-head{margin-top:20px}
 .chip-conversion-progress{margin-bottom:14px;padding:12px 14px;border:1px solid var(--edge);border-radius:12px;background:var(--panel)}
 .chip-conversion-details{display:flex;align-items:baseline;justify-content:space-between;gap:12px;font-size:13px}
@@ -350,7 +358,7 @@ dialog:has(.artwork-picker){width:min(760px,calc(100vw - 28px))}
 }
 @media(max-width:420px){
   main[data-view=list] .chip-result{flex-wrap:wrap;gap:2px}
-  main[data-view=list] .chip-result .result-main{flex-basis:100%}
+  main[data-view=list] .chip-result .result-main,main[data-view=list] .chip-result .chip-track-copy{flex-basis:100%}
   main[data-view=list] .chip-result .result-actions{margin-left:auto}
 }
 @media(max-width:390px){

@@ -3,9 +3,11 @@ import {resultPageSize} from "./sources.js?v=9";
 export const chipPlayerSource = "https://chiptune.app/";
 const musicHosts = new Set(["chiptune.app", "gifx.co", "api.modarchive.org", "modland.com"]);
 const gameRoot = /^(?:Game (?:Mods|MIDI)|Nintendo(?: .*)?|Sega .*|VGM Rips|vgmusic\.com MIDI)$/i;
+const arrangementRoot = /^(?:Game (?:Mods|MIDI)|vgmusic\.com MIDI)(?:\/|$)/i;
 const encodePath = (path) => path.split("/").map(encodeURIComponent).join("/");
 const catalogueLimit = 500;
 let catalogueRequest;
+let gameListingsRequest;
 let retryLiveCatalogueAfter = 0;
 const engines = {
   ay:"gme", gbs:"gme", nsf:"gme", nsfe:"gme", spc:"gme",
@@ -29,6 +31,27 @@ export function chipTrack(item) {
   const title = file.slice(0, -extension.length - 1).replaceAll("_", " ").trim() || file;
   return {id:`chip:${item.song_id}`, title, kind:"chip", engine, url:engine ? rawUrl.href : "", link:link.href, cataloguePath:item.file,
     detail:[path.at(-1), extension.toUpperCase()].filter(Boolean).join(" · "), art:"./assets/electronic.webp"};
+}
+
+export function chipGame(path) {
+  if (typeof path !== "string" || path.length > 1024) return null;
+  const parts = path.split("/");
+  if (parts.length < 2 || !gameRoot.test(parts[0]) || parts.some((part) => !part || part === "." || part === ".." || part.includes("\\"))) return null;
+  const title = parts.pop();
+  return {id:`chip-game:${path}`, kind:"chip-game", title, detail:parts.join(" · "), cataloguePath:path,
+    link:new URL(`browse/${encodePath(path)}`, chipPlayerSource).href};
+}
+
+export function gameForChip(track) {
+  let file = track.cataloguePath;
+  if (!file && typeof track.url === "string") {
+    const url = URL.parse(track.url);
+    const prefix = url?.origin === "https://gifx.co" ? "/music/" : url?.origin === chipPlayerSource.slice(0, -1) ? "/catalog/" : "";
+    if (prefix && url.pathname.startsWith(prefix)) {
+      try { file = decodeURIComponent(url.pathname.slice(prefix.length)); } catch { return null; }
+    }
+  }
+  return chipGame(file?.split("/").slice(0, -1).join("/"));
 }
 
 export function restoreChipTrack(item) {
@@ -71,7 +94,9 @@ function trackMatch(path, words) {
   const pathParts = path.split("/");
   const filename = pathParts.pop().replace(/\.[^.]+$/, "");
   const folder = pathParts.at(-1) || "";
-  const folderScore = gameTitleMatch(folder, words) * 3 + (chipMatch(folder, words) === 3 ? 2 : 0);
+  const exactFolder = chipMatch(folder, words) === 3;
+  const soundtrack = exactFolder && gameRoot.test(pathParts[0] || "") && !arrangementRoot.test(path);
+  const folderScore = gameTitleMatch(folder, words) * 3 + (exactFolder ? 2 : 0) + (soundtrack ? 2 : 0);
   const score = Math.max(chipMatch(filename, words) * 4, folderScore);
   return score || chipMatch(path, words);
 }
@@ -109,15 +134,62 @@ async function gameTracks(rows, words, signal) {
     if (score < 2) continue;
     const path = parts.slice(0, -1).join("/");
     const playable = Object.hasOwn(engines, parts.at(-1).split(".").at(-1).toLowerCase());
-    games.set(path, Math.max(games.get(path) || 0, score * 2 + Number(playable)));
+    const scoreWithSource = score * 4 + Number(playable) + (arrangementRoot.test(path) ? 0 : 2);
+    games.set(path, Math.max(games.get(path) || 0, scoreWithSource));
   }
   const paths = [...games].sort((a, b) => b[1] - a[1]).slice(0, 2);
   const results = await Promise.allSettled(paths.map(async ([path]) => {
     const entries = await catalogueJson("browse", {path}, signal);
-    return entries.filter((entry) => entry.type === "file").map(({songId, path:file, href}) => chipTrack({song_id:songId, file, href}));
+    return tracksFromListing(entries);
   }));
   signal.throwIfAborted();
-  return results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
+  return {games:[...games].sort((a, b) => b[1] - a[1]).map(([path]) => chipGame(path)).filter(Boolean),
+    tracks:results.flatMap((result) => result.status === "fulfilled" ? result.value : [])};
+}
+
+function tracksFromListing(entries) {
+  return entries.filter((entry) => entry.type === "file").map(({songId, path:file, href}) => chipTrack({song_id:songId, file, href})).filter(Boolean);
+}
+
+function trackFromRow([song_id, file, href]) {
+  return chipTrack({song_id, file, href:href || new URL(`catalog/${encodePath(file)}`, chipPlayerSource).href});
+}
+
+function gamePageItems(entries) {
+  return {tracks:tracksFromListing(entries), folders:entries.filter((entry) => entry.type === "directory").map((entry) => chipGame(entry.path)).filter(Boolean), complete:true};
+}
+
+export async function loadChipGame(game, signal) {
+  const path = game.cataloguePath;
+  const cache = await globalThis.caches?.open("antenna-chip-game-pages-v1").catch(() => null);
+  const key = new URL(`./data/chip-game?${new URLSearchParams({path})}`, import.meta.url);
+  if (navigator.onLine && Date.now() >= retryLiveCatalogueAfter) {
+    try {
+      const listing = await catalogueJson("browse", {path}, signal);
+      if (Array.isArray(listing) && listing.length) {
+        if (cache) await cache.put(key, new Response(JSON.stringify(listing))).catch(() => {});
+        return gamePageItems(listing);
+      }
+    } catch { signal.throwIfAborted(); }
+  }
+  const stored = await cache?.match(key).then((response) => response?.json()).catch(() => null);
+  signal.throwIfAborted();
+  if (Array.isArray(stored)) return gamePageItems(stored);
+  gameListingsRequest ??= fetch("./data/chip-game-listings.json?v=1", {signal:AbortSignal.timeout(12000)}).then((response) => {
+    if (!response.ok) throw new Error("Saved game listings unavailable");
+    return response.json();
+  }).catch(() => {
+    gameListingsRequest = null;
+    return {};
+  });
+  const listings = await gameListingsRequest;
+  signal.throwIfAborted();
+  if (Object.hasOwn(listings, path)) return gamePageItems(listings[path]);
+  const {tracks, games} = await savedCatalogue();
+  signal.throwIfAborted();
+  const parent = (value) => value.slice(0, value.lastIndexOf("/"));
+  return {tracks:tracks.filter((row) => parent(row[1]) === path).map(trackFromRow).filter(Boolean),
+    folders:games.filter((folder) => parent(folder) === path).map(chipGame).filter(Boolean), complete:false};
 }
 
 function savedCatalogue() {
@@ -138,29 +210,30 @@ async function searchSavedChips(words, limit, signal, includeGames) {
   rows.sort((a, b) => b.score - a.score);
   const items = [];
   const seen = new Set();
-  for (const {row:[song_id, file, href]} of rows) {
-    if (seen.has(song_id)) continue;
-    const track = chipTrack({song_id, file, href:href || new URL(`catalog/${encodePath(file)}`, chipPlayerSource).href});
+  for (const {row} of rows) {
+    if (seen.has(row[0])) continue;
+    const track = trackFromRow(row);
     if (!track) continue;
-    seen.add(song_id);
+    seen.add(row[0]);
     items.push(track);
     if (items.length > limit) break;
   }
-  const hasExactGameTracks = rows.some(({row}) => gameTitleMatch(row[1].split("/").at(-2) || "", words) === 3);
-  if (includeGames && !hasExactGameTracks) {
-    const matched = [];
+  const matched = [];
+  if (includeGames) {
     for (const path of games) {
-      const parts = path.split("/");
-      const title = parts.at(-1);
+      const title = path.split("/").at(-1);
       const score = gameTitleMatch(title, words);
-      if (score && (!items.length || score === 3)) matched.push({path, title, score});
+      if (score && (score >= 2 || !items.length)) matched.push({path, title, score});
     }
-    matched.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
-    const gameItems = matched.slice(0, limit + 1).map(({path, title}) => ({id:`chip-game:${path}`, kind:"chip-game", title,
-      detail:path.split("/").slice(0, -1).join(" · "), link:new URL(`browse/${encodePath(path)}`, chipPlayerSource).href}));
-    items.unshift(...gameItems);
+    matched.sort((a, b) => b.score - a.score || Number(arrangementRoot.test(a.path)) - Number(arrangementRoot.test(b.path)) || a.title.localeCompare(b.title));
   }
-  return {items:items.slice(0, limit), hasMore:limit < catalogueLimit && items.length > limit, saved:true};
+  return {...pagedChipResults(matched.map(({path}) => chipGame(path)).filter(Boolean), items, limit), saved:true};
+}
+
+function pagedChipResults(games, tracks, limit, hasMoreTracks = false) {
+  const gameLimit = Math.max(limit - tracks.length, Math.floor(limit / 4));
+  const items = [...games.slice(0, gameLimit), ...tracks].slice(0, limit);
+  return {items, hasMore:limit < catalogueLimit && (hasMoreTracks || games.length > gameLimit || items.length < games.length + tracks.length)};
 }
 
 export async function searchChips(query, signal, page = 1, {includeGames = false, useSaved = false} = {}) {
@@ -172,8 +245,8 @@ export async function searchChips(query, signal, page = 1, {includeGames = false
       const {items:rows} = await catalogueJson("search", {query:words.join(" "), limit}, signal);
       if (!Array.isArray(rows)) throw new Error("Unexpected Chipplayer catalogue response");
       const expanded = await gameTracks(rows, words, signal);
-      const items = orderedTracks([...rows.map(chipTrack), ...expanded], words);
-      if (items.length) return {items:items.slice(0, limit), hasMore:limit < catalogueLimit && (rows.length === limit || items.length > limit)};
+      const tracks = orderedTracks([...rows.map(chipTrack), ...expanded.tracks], words);
+      if (tracks.length) return pagedChipResults(includeGames ? expanded.games : [], tracks, limit, rows.length === limit);
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof TypeError) retryLiveCatalogueAfter = Date.now() + 5 * 60 * 1000;

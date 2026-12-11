@@ -4,12 +4,13 @@ import {historyLimit, playbackHistory} from "./history.mjs?v=1";
 import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres, hasStationGenre,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=9";
-import {Player, formatTime} from "./player.js?v=22";
+import {Player, formatTime} from "./player.js?v=23";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
   fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder} from "./offline.js?v=3";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
 import {notificationPermission, requestNotifications, sendNotification} from "./notifications.js?v=2";
-import {chipPlayerSource, chipFeatured, searchChips, matchesChip, restoreChipTrack, decodeChip, convertChipWav} from "./chiptunes.js?v=8";
+import {chipPlayerSource, chipFeatured, searchChips, matchesChip, chipGame, gameForChip, loadChipGame,
+  restoreChipTrack, decodeChip, convertChipWav} from "./chiptunes.js?v=9";
 
 const node = (id) => document.getElementById(id);
 const main = node("content");
@@ -283,9 +284,15 @@ function toggleFollow(source) {
 
 function itemLink(item) {
   if (["episode", "article", "otr", "chip"].includes(item.kind)) return safeUrl(item.link) || safeUrl(item.url);
+  const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(location.hostname);
+  if (item.kind === "chip-game") {
+    const game = local ? new URL(hostedAntenna) : new URL(location.pathname, location.origin);
+    game.hash = "chipplayer";
+    game.searchParams.set("game", item.cataloguePath);
+    return game.href;
+  }
   const address = safeUrl(item.url);
   if (!address) return "";
-  const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(location.hostname);
   if (local && (item.kind !== "radio" || item.id === item.url)) return address;
   const url = local ? new URL(hostedAntenna) : new URL(location.pathname, location.origin);
   if (item.kind === "radio") {
@@ -1056,20 +1063,88 @@ function updateChipConversionProgress(percent) {
   if (meter) paintChipConversionProgress(meter, node("chip-conversion-amount"), percent);
 }
 
+function chipGameRow(item) {
+  return resultRow(item, item.detail, () => openChipGame(item), [favoriteAction(item, `${item.title} game`), copyAction(item)]);
+}
+
+function linkChipTrackToGame(row, track, game) {
+  if (!game) return row;
+  const play = row.firstElementChild;
+  const group = element("div", "chip-track-copy");
+  const metadata = element("div", "chip-track-meta");
+  const gameTitle = button(game.title, () => openChipGame(game, track.id), {className:"chip-track-game"});
+  gameTitle.dataset.chipTrackGame = track.id;
+  metadata.append(gameTitle, play.querySelector(".result-detail"));
+  play.replaceWith(group);
+  group.append(play, metadata);
+  return row;
+}
+
+function appendChipTracks(page, tracks, shown, {showDownloads = false, inGame = false} = {}) {
+  const playable = tracks.filter((track) => track.engine);
+  const visiblePlayable = shown.filter((track) => track.engine);
+  const other = shown.filter((track) => track.kind === "chip" && !track.engine);
+  if (visiblePlayable.length) {
+    page.append(listOf(visiblePlayable.map((item) => {
+      const download = library.downloads.find((entry) => entry.id === item.id);
+      const game = !inGame && gameForChip(item);
+      const description = [inGame || game ? item.detail.split(" · ").at(-1) : item.detail,
+        download && (download.limited ? "Downloaded preview" : "Downloaded"),
+        showDownloads && download && (isChipWav(download) ? "WAV" : "MP3")].filter(Boolean).join(" · ");
+      const row = playableRow(item, playable, description, [favoriteAction(item), ...episodeActions(item),
+        externalLink(`Open ${item.title} on chiptune.app`, item.link, true)]);
+      row.classList.add("chip-result");
+      return linkChipTrackToGame(row, item, game);
+    })));
+  }
+  if (other.length) {
+    page.append(heading("Play on chiptune.app"), listOf(other.map((item) => {
+      const game = !inGame && gameForChip(item);
+      return linkChipTrackToGame(resultRow(item, game ? item.detail.split(" · ").at(-1) : item.detail,
+        item.link, [favoriteAction(item), copyAction(item)]), item, game);
+    })));
+  }
+}
+
+function chipGamePage() {
+  const page = document.createDocumentFragment();
+  const {source, tracks, folders, complete, filter, parent} = detail;
+  const downloads = library.downloads.filter((item) => gameForChip(item)?.id === source.id);
+  const actions = document.createDocumentFragment();
+  actions.append(favoriteAction(source, `${source.title} game`), copyAction(source));
+  if (tracks && !complete) actions.append(externalLink(`Open ${source.title} on chiptune.app`, source.link, true));
+  page.append(button(parent ? "Back to game" : chipSection === "favorites" ? "Back to favorites" : "Back to Chipplayer", back,
+    {symbol:"back", className:"button small otr-back"}), header(source.title, actions, source.detail, source));
+  if (!tracks) {
+    page.append(blank("Loading tracks…"));
+    return page;
+  }
+  if (!complete) page.append(blank(tracks.length || folders.length || downloads.length ? "Showing saved listings. The complete track list is unavailable." :
+    "No tracks are available in the saved catalogue.", button("Try again", () => loadSelectedChipGame(detail), {className:"button small outlined"})));
+  const entries = distinct([...folders, ...tracks, ...downloads], featureId).filter((item) => matchesChip(item, filter));
+  const shown = visibleResults(entries);
+  const visibleFolders = shown.filter((item) => item.kind === "chip-game");
+  if (visibleFolders.length) page.append(heading("Folders"), listOf(visibleFolders.map(chipGameRow)));
+  if (shown.some((item) => item.kind === "chip")) page.append(heading("Tracks"));
+  appendChipTracks(page, entries, shown, {inGame:true});
+  if (!entries.length && (filter || complete)) page.append(blank(filter ? "No matching tracks or folders." : "This game has no listed tracks."));
+  appendLoadMore(page, entries.length);
+  return page;
+}
+
 function chipplayerPage() {
+  if (detail?.source.kind === "chip-game") return chipGamePage();
   const page = document.createDocumentFragment();
   const searching = Boolean(query.trim());
   const discovering = chipSection === "discover";
   const showDownloads = chipSection === "downloads";
   const libraryItems = showDownloads ? library.downloads : library.favorites;
   const local = libraryItems.filter((item) => item.kind === "chip").map(restoreChipTrack);
+  const favoriteGames = chipSection === "favorites" ? library.favorites.filter((item) => item.kind === "chip-game") : [];
   const tracks = discovering && searching ? catalogueResults.items :
-    local.filter((item) => matchesChip(item, query));
-  const playable = tracks.filter((track) => track.engine);
+    [...favoriteGames, ...local].filter((item) => matchesChip(item, query));
   const shown = visibleResults(tracks);
-  const visiblePlayable = shown.filter((track) => track.engine);
   const games = shown.filter((item) => item.kind === "chip-game");
-  const other = shown.filter((track) => track.kind === "chip" && !track.engine);
   page.append(header("Chipplayer", externalLink("chiptune.app", chipPlayerSource), "Video game music and tracker modules from Chip Player JS."),
     tabs([["discover","Discover"], ["favorites","Favorites"], ["downloads","Downloads"]], chipSection, (value) => {
       chipSection = value;
@@ -1078,7 +1153,7 @@ function chipplayerPage() {
     }));
   page.append(featureCollection(chipSection, tracks.filter((item) => item.kind === "chip"), {label:"Featured track", remember:discovering,
     defaultItem:discovering && !searching ? chipFeatured[1] : null,
-    empty:chipSection === "downloads" ? "Downloaded tracks" : "Your favorite tracks",
+    empty:chipSection === "downloads" ? "Downloaded tracks" : chipSection === "favorites" ? "Your favourite games and tracks" : "Your favorite tracks",
     candidates:discovering ? [...chipFeatured, ...local, ...library.downloads.filter((item) => item.kind === "chip")] : local,
     subtitle:(item) => item.id === "chip:juzbmz42" ? "Super Nintendo soundtrack · SPC" : item.detail}));
   if (discovering) page.append(heading(searching ? "Search results" : "Favourite tracks"), statusLine());
@@ -1090,25 +1165,12 @@ function chipplayerPage() {
     page.append(heading("Offline tracks", convert));
     if (chipConversion) page.append(chipConversionProgress());
   }
-  if (games.length) page.append(heading("Games on chiptune.app"), listOf(games.map((item) => resultRow(item, item.detail, item.link, []))));
-  if (visiblePlayable.length) {
-    page.append(listOf(visiblePlayable.map((item) => {
-      const download = library.downloads.find((entry) => entry.id === item.id);
-      const description = [item.detail, download && (download.limited ? "Downloaded preview" : "Downloaded"),
-        showDownloads && download && (isChipWav(download) ? "WAV" : "MP3")].filter(Boolean).join(" · ");
-      const row = playableRow(item, playable, description, [favoriteAction(item), ...episodeActions(item),
-        externalLink(`Open ${item.title} on chiptune.app`, item.link, true)]);
-      row.classList.add("chip-result");
-      return row;
-    })));
-  }
-  if (other.length) {
-    page.append(heading("Play on chiptune.app"), listOf(other.map((item) =>
-      resultRow(item, item.detail, item.link, [favoriteAction(item), copyAction(item)]))));
-  }
+  if (games.length) page.append(heading(chipSection === "favorites" ? "Favourite games" : "Games"), listOf(games.map(chipGameRow)));
+  if (games.length && chipSection === "favorites" && shown.some((item) => item.kind === "chip")) page.append(heading("Favourite tracks"));
+  appendChipTracks(page, tracks, shown, {showDownloads});
   if (!tracks.length && !networkMessage) {
     page.append(blank(searching ? "No matching tracks." : chipSection === "downloads" ? "Download a track to listen offline." :
-      "Star a track to find it here."));
+      chipSection === "favorites" ? "Star a game or track to find it here." : "Star a track to find it here."));
   }
   appendLoadMore(page, tracks.length, discovering && searching);
   return page;
@@ -1496,18 +1558,20 @@ function render() {
   node("section-name").textContent = routes[route];
   main.dataset.section = route;
   const otrDetail = route === "otr" && detail;
+  const chipDetail = route === "chipplayer" && detail?.source.kind === "chip-game" && detail;
   const label = otrDetail ? "Search within this item" :
+    chipDetail ? "Search tracks in this game" :
     route === "otr" && otrSection === "downloads" ? "Search downloaded radio episodes" :
     route === "otr" && otrSection === "favorites" ? "Search Old Time Radio favorites" :
     route === "chipplayer" && chipSection === "downloads" ? "Search downloaded tracks" :
-    route === "chipplayer" && chipSection === "favorites" ? "Search favorite tracks" :
+    route === "chipplayer" && chipSection === "favorites" ? "Search favorite games and tracks" :
     route === "signals" && signalSection === "timeline" ? "Search articles" : searchLabels[route];
   node("search-form").hidden = !label;
   if (label) {
     input.setAttribute("aria-label", label);
     input.placeholder = label;
   }
-  node("clear-search").hidden = !(otrDetail ? detail.filter : query);
+  node("clear-search").hidden = !((otrDetail || chipDetail) ? detail.filter : query);
   document.querySelectorAll("[data-nav]").forEach((tab) => {
     if (tab.dataset.nav === route) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
@@ -1559,6 +1623,16 @@ function render() {
 }
 
 function back() {
+  if (route === "chipplayer" && detail?.source.kind === "chip-game") {
+    if (history.state?.chipGame === detail.source.id) history.back();
+    else {
+      const url = new URL(location.href);
+      url.searchParams.delete("game");
+      history.replaceState(history.state, "", url);
+      returnFromChipGame();
+    }
+    return;
+  }
   const origin = article && articleReturn;
   if (article) article = articleReturn = null;
   else {
@@ -1639,6 +1713,55 @@ async function openOtr(source) {
   } catch {
     if (ticket.signal.aborted) return;
     detail.error = true;
+  }
+  render();
+}
+
+function openChipGame(game, fromTrack, push = true) {
+  const source = chipGame(game.cataloguePath);
+  if (!source) return;
+  const parent = detail?.source.kind === "chip-game" ? detail : null;
+  if (push) {
+    const url = new URL(location.href);
+    url.hash = "chipplayer";
+    url.searchParams.set("game", source.cataloguePath);
+    history.pushState({...history.state, chipGame:source.id}, "", url);
+  }
+  detail = {source, parent, filter:"", limit:resultPageSize, scroll:window.scrollY, fromTrack};
+  input.value = "";
+  void loadSelectedChipGame(detail);
+  window.scrollTo(0, 0);
+  main.focus({preventScroll:true});
+}
+
+function returnFromChipGame(target = null) {
+  detailController?.abort();
+  let current = detail;
+  while (current.parent && current.parent.source.id !== target?.id) current = current.parent;
+  const {source, parent, scroll, fromTrack} = current;
+  detail = parent;
+  input.value = parent ? parent.filter : query;
+  render();
+  const controls = fromTrack ? "[data-chip-track-game]" : "[data-result-id]";
+  const origin = [...main.querySelectorAll(controls)].find((control) =>
+    fromTrack ? control.dataset.chipTrackGame === fromTrack : control.dataset.resultId === source.id);
+  (origin || main).focus({preventScroll:true});
+  window.scrollTo(0, scroll);
+}
+
+async function loadSelectedChipGame(selected) {
+  detailController?.abort();
+  const ticket = new AbortController();
+  detailController = ticket;
+  selected.tracks = null;
+  render();
+  try {
+    const listing = await loadChipGame(selected.source, ticket.signal);
+    if (ticket.signal.aborted) return;
+    Object.assign(selected, listing);
+  } catch {
+    if (ticket.signal.aborted) return;
+    Object.assign(selected, {tracks:[], folders:[], complete:false});
   }
   render();
 }
@@ -2161,7 +2284,7 @@ function updateSearch() {
 }
 
 function setQuery(value) {
-  if (route === "otr" && detail) {
+  if (detail && (route === "otr" || route === "chipplayer" && detail.source.kind === "chip-game")) {
     detail.filter = value.trim();
     detail.limit = resultPageSize;
     render();
@@ -2191,6 +2314,8 @@ function navigate() {
   genre = null;
   showAll = false;
   updateSearch();
+  const game = route === "chipplayer" && chipGame(new URLSearchParams(location.search).get("game"));
+  if (game) return openChipGame(game, undefined, false);
   window.scrollTo(0,0);
   if (onTimeline()) void refreshTimeline();
 }
@@ -2270,6 +2395,13 @@ node("search-form").addEventListener("submit", (event) => {
   }
 });
 window.addEventListener("hashchange",navigate);
+window.addEventListener("popstate", () => {
+  if (route !== "chipplayer" || location.hash !== "#chipplayer") return;
+  const game = chipGame(new URLSearchParams(location.search).get("game"));
+  if (game?.id === detail?.source.id) return;
+  if (detail && (!game || detail.parent?.source.id === game.id)) returnFromChipGame(game);
+  else if (game) openChipGame(game, undefined, false);
+});
 window.addEventListener("storage", (event) => {
   if (event.key === downloadListKey) {
     library.downloads = currentDownloads();
