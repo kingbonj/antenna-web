@@ -4,12 +4,12 @@ import {historyLimit, playbackHistory} from "./history.mjs?v=1";
 import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres, hasStationGenre,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=9";
-import {Player, formatTime} from "./player.js?v=20";
+import {Player, formatTime} from "./player.js?v=21";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
   fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder} from "./offline.js?v=3";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
 import {notificationPermission, requestNotifications, sendNotification} from "./notifications.js?v=2";
-import {chipPlayerSource, chipFeatured, searchChips, decodeChip, convertChipWav} from "./chiptunes.js?v=6";
+import {chipPlayerSource, chipFeatured, searchChips, matchesChip, decodeChip, convertChipWav} from "./chiptunes.js?v=7";
 
 const node = (id) => document.getElementById(id);
 const main = node("content");
@@ -20,7 +20,7 @@ const routes = {stations:"Stations", favorites:"Favorites", podcasts:"Podcasts",
   signals:"Signals", history:"History", settings:"Settings"};
 const defaultViews = {stations:"tiles", favorites:"tiles", podcasts:"list", otr:"list", chipplayer:"list", signals:"list", history:"list"};
 const searchLabels = {stations:"Search stations or genres", favorites:"Search favorites", podcasts:"Search podcasts",
-  otr:"Search the radio archive", chipplayer:"Search music, games or artists", signals:"Search RSS feeds", history:"Search playback history"};
+  otr:"Search the radio archive", chipplayer:"Search tracks, game titles or artists", signals:"Search RSS feeds", history:"Search playback history"};
 const defaultSignalDays = 7;
 const stationNotificationDelay = 7200;
 const millisecondsPerDay = 86400000;
@@ -524,6 +524,7 @@ function chooseFeatured(key, items, remember, active, searchOnline) {
   let page = 0;
   let hasMore = false;
   let failed = false;
+  let useSaved = false;
   let pending;
   let timer;
   const more = button("Load more", () => {
@@ -581,10 +582,11 @@ function chooseFeatured(key, items, remember, active, searchOnline) {
     failed = false;
     showChoices();
     try {
-      const response = await searchOnline(term, ticket.signal, nextPage);
+      const response = await searchOnline(term, ticket.signal, nextPage, {useSaved});
       if (ticket.signal.aborted) return;
       online = [...online, ...(Array.isArray(response) ? response : response.items)];
       hasMore = Boolean(response.hasMore);
+      useSaved = Boolean(response.saved);
       page = nextPage;
     } catch {
       if (ticket.signal.aborted) return;
@@ -600,7 +602,7 @@ function chooseFeatured(key, items, remember, active, searchOnline) {
     online = [];
     limit = pageSize;
     page = 0;
-    hasMore = failed = false;
+    hasMore = failed = useSaved = false;
     const term = search.value.trim();
     if (searchOnline && term.length > 1 && navigator.onLine) {
       const ticket = new AbortController();
@@ -1062,18 +1064,19 @@ function chipplayerPage() {
   const libraryItems = showDownloads ? library.downloads : library.favorites;
   const local = libraryItems.filter((item) => item.kind === "chip");
   const tracks = discovering && searching ? catalogueResults.items :
-    local.filter((item) => matches({...item, topic:item.detail}, query));
+    local.filter((item) => matchesChip(item, query));
   const playable = tracks.filter((track) => track.engine);
   const shown = visibleResults(tracks);
   const visiblePlayable = shown.filter((track) => track.engine);
-  const other = shown.filter((track) => !track.engine);
+  const games = shown.filter((item) => item.kind === "chip-game");
+  const other = shown.filter((track) => track.kind === "chip" && !track.engine);
   page.append(header("Chipplayer", externalLink("chiptune.app", chipPlayerSource), "Video game music and tracker modules from Chip Player JS."),
     tabs([["discover","Discover"], ["favorites","Favorites"], ["downloads","Downloads"]], chipSection, (value) => {
       chipSection = value;
       query = input.value = "";
       updateSearch();
     }));
-  page.append(featureCollection(chipSection, tracks, {label:"Featured track", remember:discovering,
+  page.append(featureCollection(chipSection, tracks.filter((item) => item.kind === "chip"), {label:"Featured track", remember:discovering,
     defaultItem:discovering && !searching ? chipFeatured[1] : null,
     empty:chipSection === "downloads" ? "Downloaded tracks" : "Your favorite tracks",
     candidates:discovering ? [...chipFeatured, ...local, ...library.downloads.filter((item) => item.kind === "chip")] : local,
@@ -1087,6 +1090,7 @@ function chipplayerPage() {
     page.append(heading("Offline tracks", convert));
     if (chipConversion) page.append(chipConversionProgress());
   }
+  if (games.length) page.append(heading("Games on chiptune.app"), listOf(games.map((item) => resultRow(item, item.detail, item.link, []))));
   if (visiblePlayable.length) {
     page.append(listOf(visiblePlayable.map((item) => {
       const download = library.downloads.find((entry) => entry.id === item.id);
@@ -2110,7 +2114,9 @@ function searchCatalogue(pageNumber, nextLimit = resultLimit) {
   const radio = route === "stations";
   const otr = route === "otr";
   const chip = route === "chipplayer";
-  const search = radio ? (value, signal, page) => radioSearch(value, genre, signal, page) : featureSearches[route];
+  const useSaved = pageNumber > 1 && Boolean(catalogueResults.saved);
+  const search = radio ? (value, signal, page) => radioSearch(value, genre, signal, page) :
+    chip ? (value, signal, page) => searchChips(value, signal, page, {includeGames:true, useSaved}) : featureSearches[route];
   const ticket = new AbortController();
   searchController = ticket;
   networkMessage = otr ? "Searching the Internet Archive…" : "Searching…";
@@ -2123,7 +2129,8 @@ function searchCatalogue(pageNumber, nextLimit = resultLimit) {
       const firstPageCount = pageNumber === 1 ? (nextLimit === resultPageSize ? items.length : 0) : catalogueResults.firstPageCount;
       catalogueResults = {...results, page:pageNumber, items, firstPageCount};
       catalogueSearchFailed = false;
-      networkMessage = "";
+      networkMessage = results.saved ? (items.length ? "Showing results from the saved catalogue." :
+        "No matches in the saved catalogue. Try the live catalogue on chiptune.app.") : "";
       resultLimit = Math.max(resultLimit, nextLimit);
     } catch {
       if (ticket.signal.aborted) return;

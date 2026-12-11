@@ -5,9 +5,11 @@ const unknownLength = 150000;
 const fileLimit = 16 * 1024 * 1024;
 const waveChunks = [[0, 0x52494646], [8, 0x57415645], [12, 0x666d7420], [36, 0x64617461]]; // RIFF, WAVE, fmt, data
 
-async function fetchTune(url) {
-  const response = await fetch(url, {credentials:"omit", signal:AbortSignal.timeout(16000)});
-  if (!response.ok || !response.body || Number(response.headers.get("content-length")) > fileLimit) {
+async function readTune(url, signal) {
+  const response = await fetch(url, {credentials:"omit", signal});
+  const type = response.headers.get("content-type") || "";
+  if (!response.ok || !response.body || Number(response.headers.get("content-length")) > fileLimit || /^(?:text\/html|application\/json)\b/i.test(type)) {
+    await response.body?.cancel().catch(() => {});
     throw new Error("Chiptune file unavailable");
   }
   const reader = response.body.getReader();
@@ -154,9 +156,7 @@ async function encodeMp3(pcm, onProgress) {
   return new Blob(chunks).arrayBuffer();
 }
 
-async function renderTune(url, engine) {
-  const [tune, core] = await Promise.all([fetchTune(url),
-    import("./vendor/chip-player-js/chip-core.js").then(({default:createCore}) => createCore())]);
+function renderTune(core, tune, engine) {
   const data = core._malloc(tune.byteLength);
   const blockBuffer = core._malloc(block * 8);
   requirePlayback(data && blockBuffer);
@@ -189,14 +189,33 @@ async function renderTune(url, engine) {
   return {buffer, pcm:pcm.subarray(0, offset * 2), limited:duration === trackLimit && offset === frames};
 }
 
-self.onmessage = async ({data:{url, engine, format, wav}}) => {
+async function decodeTune(urls, engine) {
+  const signal = AbortSignal.timeout(16000);
+  const {default:createCore} = await import("./vendor/chip-player-js/chip-core.js");
+  let core;
+  let lastError;
+  for (const url of urls) {
+    try {
+      core ??= createCore();
+      const [tune, decoder] = await Promise.all([readTune(url, signal), core]);
+      core = null;
+      return renderTune(decoder, tune, engine);
+    } catch (error) {
+      signal.throwIfAborted();
+      lastError = error;
+    }
+  }
+  throw lastError || new Error("Chiptune file unavailable");
+}
+
+self.onmessage = async ({data:{urls, engine, format, wav}}) => {
   try {
     if (wav) {
       const buffer = await encodeMp3(waveSamples(wav), (progress) => self.postMessage({progress}));
       self.postMessage({buffer, size:buffer.byteLength, type:"audio/mpeg"}, [buffer]);
       return;
     }
-    const {buffer, pcm, limited} = await renderTune(url, engine);
+    const {buffer, pcm, limited} = await decodeTune(urls, engine);
     if (format === "mp3") {
       const mp3 = await encodeMp3(pcm);
       self.postMessage({buffer:mp3, size:mp3.byteLength, type:"audio/mpeg", limited}, [mp3]);

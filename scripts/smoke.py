@@ -727,6 +727,9 @@ def chipplayer(browser, base, offline_audio):
         {"song_id": "fixture4", "file": "Fixtures/Another MIDI Tune.mid", "href": source + "another.mid"},
     ]
     page.route("https://chiptune.app/api/search?*", lambda route: route.fulfill(json={"items": rows}, headers=headers))
+    page.route("https://chiptune.app/catalog/fixture/*.mod", lambda route: route.fulfill(status=404, headers=headers))
+    page.route("https://chiptune.app/catalog/fixture/valid.mod", lambda route: route.fulfill(
+        body=b"Invalid module contents", content_type="application/octet-stream", headers=headers))
     page.route(source + "broken.mod", lambda route: route.fulfill(status=404, headers=headers))
     held = []
 
@@ -757,7 +760,7 @@ def chipplayer(browser, base, offline_audio):
     expect(page.locator("#track-title")).to_have_text("Classic Vinyl HD")
     assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
     expect(page.locator("iframe")).to_have_count(0)
-    page.get_by_role("searchbox", name="Search music, games or artists").fill("Tune")
+    page.get_by_role("searchbox", name="Search tracks, game titles or artists").fill("Tune")
     expect(page.get_by_role("link", name="MIDI Tune Fixtures · MID", exact=True)).to_have_attribute("href", "https://chiptune.app/?play=fixture3")
     expect(page.get_by_role("button", name="Download MIDI Tune", exact=True)).to_have_count(0)
     for title in ("MIDI Tune", "Another MIDI Tune", "Working Tune"):
@@ -836,6 +839,80 @@ def chipplayer(browser, base, offline_audio):
     page.get_by_role("link", name="History", exact=True).click()
     expect(page.locator(".result-title").first).to_have_text("Working Tune")
     expect(page.locator(".result-detail").first).to_contain_text("Chiptune")
+    page.close()
+
+
+def chip_game_search(browser, base):
+    page = browser.new_page()
+    cors = {"Access-Control-Allow-Origin": "*"}
+    game = "Game Mods/Starlight Harbor (Arcade, 1993)"
+    original = "https://gifx.co/music/fixture/port-dawn.mod"
+    browser_audio = "https://chiptune.app/catalog/fixture/port-dawn.mod"
+
+    def search(route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        assert query == {"query": ["starlight harbor"], "limit": ["25"]}
+        route.fulfill(headers=cors, json={"items": [
+            {"file": game + "/Starlight Harbor.mod", "song_id": "starlight", "href": original},
+        ]})
+
+    def browse(route):
+        assert parse_qs(urlsplit(route.request.url).query) == {"path": [game]}
+        route.fulfill(headers=cors, json=[
+            {"path": game + "/Port Dawn.mod", "songId": "portdawn", "type": "file", "href": original},
+        ])
+
+    page.route("https://chiptune.app/api/search?*", search)
+    page.route("https://chiptune.app/api/browse?*", browse)
+    page.route(browser_audio, lambda route: route.fulfill(body=module_fixture(),
+                                                          content_type="application/octet-stream", headers=cors))
+    page.route(original, lambda route: route.abort())
+    page.goto(base + "#chipplayer", wait_until="domcontentloaded")
+    searchbox = page.get_by_role("searchbox", name="Search tracks, game titles or artists")
+    searchbox.fill("Starlight: Harbor")
+    expect(page.get_by_role("button", name="Play Port Dawn", exact=True)).to_be_visible()
+    expect(page.get_by_text("Starlight Harbor (Arcade, 1993) · MOD", exact=True).first).to_be_visible()
+    page.get_by_role("button", name="Play Port Dawn", exact=True).click()
+    page.wait_for_function("document.querySelector('audio').currentTime > 0")
+    page.get_by_role("button", name="Add Port Dawn to favorites", exact=True).click()
+    page.get_by_role("button", name="Favorites", exact=True).click()
+    page.get_by_role("searchbox", name="Search favorite tracks").fill("Starlight Harbor")
+    expect(page.get_by_role("button", name="Pause Port Dawn", exact=True)).to_be_visible()
+    page.close()
+
+    page = browser.new_page()
+    live_requests = []
+
+    def unavailable_search(route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        if query.get("query") == ["chrono trigger"]:
+            live_requests.append(query["limit"][0])
+        route.fulfill(status=503 if len(live_requests) < 2 else 200, headers=cors,
+                      json={"items": [{"file": "Restored.mod", "song_id": "restored", "href": original}]})
+
+    page.route("https://chiptune.app/api/search?*", unavailable_search)
+    page.goto(base + "#chipplayer", wait_until="domcontentloaded")
+    page.wait_for_function("navigator.serviceWorker.controller !== null")
+    searchbox = page.get_by_role("searchbox", name="Search tracks, game titles or artists")
+    searchbox.fill("Chrono Trigger")
+    expect(page.get_by_text("Showing results from the saved catalogue.")).to_be_visible()
+    expect(page.get_by_role("button", name="Play 01 Presentiment", exact=True)).to_be_visible()
+    expect(page.locator(".result-list .result-title")).to_have_count(25)
+    page.get_by_role("button", name="Load more", exact=True).click()
+    expect(page.locator(".result-list .result-title")).to_have_count(50)
+    assert live_requests == ["25"]
+    searchbox.fill("Battle Pinball")
+    expect(page.get_by_role("heading", name="Games on chiptune.app")).to_be_visible()
+    expect(page.get_by_role("link", name="Battle Pinball Nintendo SNES", exact=True)).to_have_attribute(
+        "href", "https://chiptune.app/browse/Nintendo%20SNES/Battle%20Pinball")
+    searchbox.fill("Time")
+    expect(page.get_by_role("link", name="Time (Amiga, 1989) Game Mods", exact=True)).to_have_attribute(
+        "href", "https://chiptune.app/browse/Game%20Mods/Time%20(Amiga%2C%201989)")
+    expect(page.locator(".chip-result").first).to_be_visible()
+    page.context.set_offline(True)
+    page.reload(wait_until="domcontentloaded")
+    searchbox.fill("Battle Pinball")
+    expect(page.get_by_role("link", name="Battle Pinball Nintendo SNES", exact=True)).to_be_visible()
     page.close()
 
 
@@ -1450,6 +1527,7 @@ def main():
                 signals_timeline(browser, base, root)
                 result_pagination(browser, base)
                 chipplayer(browser, base, offline_audio)
+                chip_game_search(browser, base)
                 chip_wav_conversion(browser, base, offline_audio)
                 featured_items(browser, base)
                 featured_artwork(browser, base, root)
