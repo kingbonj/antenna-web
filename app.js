@@ -1,8 +1,9 @@
-import {button, element, icon, image} from "./ui.js?v=6";
+import {button, element, icon, image} from "./ui.js?v=7";
+import {bannerArtwork, cacheUncontrolledArtwork} from "./artwork.js?v=1";
 import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres, hasStationGenre,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=9";
-import {Player, formatTime} from "./player.js?v=16";
+import {Player, formatTime} from "./player.js?v=17";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
   fetchEpisode, saveEpisode, eraseEpisode, openDownloadFolder} from "./offline.js?v=2";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
@@ -46,7 +47,8 @@ const library = {
   saved:Array.isArray(stored.saved) ? stored.saved : [],
   downloads:currentDownloads(Array.isArray(stored.downloads) ? stored.downloads : []),
   settings:{theme:"dark", accent:"amber", volume:0.8, relay:false, ...stored.settings,
-    views:{...stored.settings?.views}, featured:{...stored.settings?.featured}, signalDays:signalDays(stored.settings?.signalDays)},
+    views:{...stored.settings?.views}, featured:{...stored.settings?.featured}, artwork:{...stored.settings?.artwork},
+    signalDays:signalDays(stored.settings?.signalDays)},
 };
 const notificationKey = "antenna-desktop-notifications";
 
@@ -92,7 +94,7 @@ let openingDownloadFolder = false;
 const updateState = {app:{busy:false, message:"", build:null}, catalogue:{busy:false, message:""}};
 const workerRegistration = navigator.serviceWorker?.register("./sw.js", {updateViaCache:"none"}).catch(() => null);
 
-function save({featureKey, favorites = false, history = false} = {}) {
+function save({featureKey, artworkKey, favorites = false, history = false} = {}) {
   try {
     const current = restore();
     if (!favorites && Array.isArray(current.favorites)) library.favorites = current.favorites;
@@ -102,10 +104,16 @@ function save({featureKey, favorites = false, history = false} = {}) {
       else delete featured[featureKey];
     }
     library.settings.featured = featured;
+    const artwork = {...current.settings?.artwork};
+    if (artworkKey) {
+      if (library.settings.artwork[artworkKey]) artwork[artworkKey] = library.settings.artwork[artworkKey];
+      else delete artwork[artworkKey];
+    }
+    library.settings.artwork = artwork;
     if (!history) library.settings.signalDays = signalDays(current.settings?.signalDays);
-    const next = featureKey ? {...library, ...current, settings:{...library.settings, ...current.settings, featured}} :
-      favorites ? {...library, ...current, favorites:library.favorites} :
-      history ? {...library, ...current, settings:{...library.settings, ...current.settings, signalDays:library.settings.signalDays}} : library;
+    const next = featureKey || artworkKey || history ? {...library, ...current,
+      settings:{...library.settings, ...current.settings, featured, artwork, signalDays:library.settings.signalDays}} :
+      favorites ? {...library, ...current, favorites:library.favorites} : library;
     localStorage.setItem(storageKey, JSON.stringify(next));
   } catch {
     toast("Browser storage is full or unavailable.");
@@ -358,12 +366,88 @@ function tabs(items, selected, update) {
   return line;
 }
 
-function featuredBanner(label, title, subtitle, art, actions, className = "", fallback = art) {
+function chooseBannerArtwork(key, original) {
+  const body = element("div", "artwork-picker");
+  const search = element("input");
+  search.type = "search";
+  const choices = element("div", "artwork-choices");
+  const status = element("p", "subtle");
+  status.setAttribute("role", "status");
+  const selected = bannerArtwork.find((option) => option.id === library.settings.artwork[key]);
+  const active = selected?.id || "";
+  const options = [{id:"", title:"Default artwork", src:original, preview:original},
+    ...(selected ? [selected] : []), ...bannerArtwork.filter((option) => option.id !== active)];
+  let limit = resultPageSize;
+  const more = button("Load more", () => {
+    const previous = choices.childElementCount;
+    limit += resultPageSize;
+    renderChoices();
+    choices.children[previous]?.focus();
+  }, {className:"button small outlined"});
+
+  function choose(id) {
+    if (id) library.settings.artwork[key] = id;
+    else delete library.settings.artwork[key];
+    save({artworkKey:key});
+    render();
+    dialog.close();
+  }
+
+  function renderChoices() {
+    const results = options.filter((option) => matches(option, search.value.trim()));
+    choices.replaceChildren(...results.slice(0, limit).map((option) => {
+      const control = button(option.title, () => choose(option.id), {className:"artwork-option", pressed:active === option.id});
+      const preview = image(option.preview, option.preview);
+      preview.loading = "lazy";
+      if (option.preview !== option.src) cacheUncontrolledArtwork(preview);
+      preview.addEventListener("error", () => {
+        preview.hidden = true;
+        control.disabled = !navigator.onLine && Boolean(option.id);
+      }, {once:true});
+      const swatch = element("span", "artwork-preview");
+      swatch.append(preview);
+      control.prepend(swatch);
+      return control;
+    }));
+    status.textContent = results.length ? "" : "No matching artwork.";
+    status.hidden = Boolean(results.length);
+    more.hidden = results.length <= limit;
+  }
+
+  search.addEventListener("input", () => {
+    limit = resultPageSize;
+    renderChoices();
+    choices.scrollTop = 0;
+  });
+  body.append(labeledField("Search artwork", search), choices, status, more);
+  dialog.addEventListener("close", () => {
+    (main.querySelector(`[data-banner-artwork="${key}"]`) || main).focus({preventScroll:true});
+  }, {once:true});
+  renderChoices();
+  openDialog("Choose banner artwork", body, [], () => search.focus());
+}
+
+function featuredBanner(label, title, subtitle, art, actions, className, key, fallback = art) {
   const banner = element("section", `hero ${className}`.trim());
   const copy = element("div", "hero-copy");
   const controls = element("div", "hero-actions");
   controls.append(...actions.filter(Boolean));
-  const picture = image(art, fallback);
+  const custom = bannerArtwork.find((option) => option.id === library.settings.artwork[key]);
+  const picture = image(custom?.src || art, custom?.src || fallback, "hero-background");
+  if (custom) {
+    banner.classList.add("custom-artwork");
+    if (custom.preview !== custom.src) cacheUncontrolledArtwork(picture);
+    const alternatives = [...new Set([custom.preview, art, fallback])].filter((src) => src !== custom.src);
+    picture.addEventListener("error", () => {
+      const next = alternatives.shift();
+      if (next) picture.src = next;
+      else picture.hidden = true;
+    });
+  }
+  const edit = button("Artwork", () => chooseBannerArtwork(key, art),
+    {symbol:"picture", title:"Change banner artwork", className:"button small artwork-change"});
+  edit.dataset.bannerArtwork = key;
+  controls.append(edit);
   picture.referrerPolicy = "no-referrer";
   if (label) copy.append(element("p", "hero-label", label));
   copy.append(element("h2", "", title));
@@ -506,11 +590,11 @@ function featureCollection(section, items, {label, empty, defaultItem, remember 
   const [artwork, className] = featureLooks[route];
   const art = asset(artwork);
   const searchOnline = section === "discover" ? featureSearches[route] : null;
-  const change = (candidates.length || items.length || searchOnline || (!compact && pinned)) ? button(compact ? "Feature a result" : "Change",
+  const change = (candidates.length || items.length || searchOnline || (!compact && pinned)) ? button(compact ? "Feature a result" : "Change item",
     () => chooseFeatured(key, [...items, ...candidates, pinned], remember, item, searchOnline),
     {symbol:"list", title:compact ? "Feature a search result" : "Change featured item", className:"button small feature-change"}) : null;
   if (compact) return change || document.createDocumentFragment();
-  if (!item) return empty ? featuredBanner("", empty, "", art, [change], `${className} empty-feature`) : document.createDocumentFragment();
+  if (!item) return empty ? featuredBanner("", empty, "", art, [change], `${className} empty-feature`, key) : document.createDocumentFragment();
   let actions;
   if (controls) actions = controls(item);
   else if (item.kind === "article") actions = [button("Read article", () => openArticle(item), {symbol:"arrow", className:"button primary"})];
@@ -531,7 +615,7 @@ function featureCollection(section, items, {label, empty, defaultItem, remember 
   const coverUrl = item === defaultItem && defaultItem?.kind === "radio" ? "" : httpsUrl(item.image);
   const artUrl = route === "signals" && item.kind === "article" && coverUrl ? coverUrl : art;
   const banner = featuredBanner(label, item.title, subtitle?.(item) || item.detail || item.publisher || item.topic,
-    artUrl, [...actions, change], className, art);
+    artUrl, [...actions, change], className, key, art);
   if (coverUrl && artUrl !== coverUrl) {
     const cover = image(coverUrl, art, "hero-cover");
     cover.referrerPolicy = "no-referrer";
@@ -1304,6 +1388,7 @@ function render() {
   const focusedFavorite = document.activeElement?.dataset.favoriteId;
   const focusedTab = document.activeElement?.dataset.sectionTab;
   const focusedArticle = document.activeElement?.dataset.articleId;
+  const focusedArtwork = document.activeElement?.dataset.bannerArtwork;
   const previousResults = focusedControl === "results-more" ? new Set([...main.querySelectorAll("[data-result-id]")].map((item) => item.dataset.resultId)) : null;
   const body = route === "settings" ? settingsPage() :
     route === "chipplayer" ? chipplayerPage() :
@@ -1327,6 +1412,7 @@ function render() {
     (control || main.querySelector(".subnav [aria-pressed=true]") || main).focus({preventScroll:true});
   }
   else if (focusedTab) main.querySelector(`[data-section-tab="${focusedTab}"]`)?.focus({preventScroll:true});
+  else if (focusedArtwork) main.querySelector(`[data-banner-artwork="${focusedArtwork}"]`)?.focus({preventScroll:true});
   else if (focusedArticle) {
     const control = [...main.querySelectorAll("[data-article-id]")].find((item) => item.dataset.articleId === focusedArticle);
     control?.focus({preventScroll:true});
@@ -1808,7 +1894,7 @@ function settingsPage() {
   links.append(externalLink("Source code", project), externalLink("GPLv3 licence", `${project}/blob/main/LICENCE`),
     externalLink("Credits", `${project}/blob/main/NOTICE.md`));
   about.append(identity, element("p", "settings-description", "An installable app for live radio, podcasts, Old Time Radio, chiptunes and RSS, ported from Antenna for Android."), links);
-  page.append(heading, featuredBanner("", "Antenna", "Appearance, downloads and updates", asset("radio"), [], "settings-hero"),
+  page.append(heading, featuredBanner("", "Antenna", "Appearance, downloads and updates", asset("radio"), [], "settings-hero", "settings:banner"),
     appearance, updates, downloadsSettings(), notificationsSettings(), feeds, about);
   return page;
 }
@@ -1901,6 +1987,7 @@ function setQuery(value) {
 function navigate() {
   const part = location.hash.slice(1);
   if (part === "content") return;
+  if (dialog.open && dialog.querySelector(".artwork-picker")) dialog.close();
   timelineController?.abort();
   timelineController = null;
   route = Object.hasOwn(routes,part) ? part : "stations";
@@ -1998,12 +2085,14 @@ window.addEventListener("storage", (event) => {
     const current = restore();
     const favorites = Array.isArray(current.favorites) ? current.favorites : [];
     const featured = {...current.settings?.featured};
+    const artwork = {...current.settings?.artwork};
     const days = signalDays(current.settings?.signalDays);
     const historyChanged = days !== library.settings.signalDays;
     const changed = JSON.stringify(favorites) !== JSON.stringify(library.favorites) ||
-      JSON.stringify(featured) !== JSON.stringify(library.settings.featured);
+      JSON.stringify(featured) !== JSON.stringify(library.settings.featured) || JSON.stringify(artwork) !== JSON.stringify(library.settings.artwork);
     library.favorites = favorites;
     library.settings.featured = featured;
+    library.settings.artwork = artwork;
     if (historyChanged) updateArticleHistory(days);
     if (changed || historyChanged) render();
     if (historyChanged) {

@@ -1,11 +1,13 @@
 const cachePrefix = "antenna-web-shell-";
-const shell = cachePrefix + "v31";
+const shell = cachePrefix + "v32";
 const downloads = "antenna-web-downloads-v1";
+const artwork = "antenna-web-featured-artwork-v1";
 const downloadDirectory = new URL("./downloaded/", self.registration.scope).href;
-const appEntry = "./app.js?v=25";
+const artworkDirectory = new URL("./assets/featured/", self.registration.scope).href;
+const appEntry = "./app.js?v=26";
 const resources = [
-  "./index.html", "./styles.css?v=17", appEntry, "./updates.js?v=2", "./notifications.js?v=1", "./offline.js?v=2",
-  "./ui.js?v=6", "./player.js?v=16", "./sources.js?v=9", "./chiptunes.js?v=4", "./chip-worker.js?v=2", "./manifest.webmanifest",
+  "./index.html", "./styles.css?v=18", appEntry, "./artwork.js?v=1", "./updates.js?v=2", "./notifications.js?v=1", "./offline.js?v=2",
+  "./ui.js?v=7", "./player.js?v=17", "./sources.js?v=9", "./chiptunes.js?v=4", "./chip-worker.js?v=2", "./manifest.webmanifest",
   "./data/stations.json", "./data/feeds.json", "./data/podcasts.json",
   "./assets/icon-192.png?v=2", "./assets/icon-512.png?v=2", "./assets/icon-maskable.png", "./assets/apple-touch-icon.png",
   "./assets/dm-sans.ttf", "./assets/instrument-serif.ttf",
@@ -56,6 +58,8 @@ self.addEventListener("fetch", (event) => {
   if (request.headers.has("Range")) return;
   if (request.mode === "navigate" && request.url.startsWith(self.registration.scope)) {
     event.respondWith(navigate(request));
+  } else if (request.destination === "image" && request.url.startsWith(artworkDirectory) && /^[a-z0-9-]+\.webp$/.test(request.url.slice(artworkDirectory.length))) {
+    event.respondWith(serveArtwork(request));
   } else if (urls.has(request.url)) {
     event.respondWith(asset(request));
   }
@@ -94,4 +98,13 @@ async function navigate(request) {
 async function asset(request) {
   const cache = await caches.open(shell);
   return await cache.match(request) || await fetch(request);
+}
+
+async function serveArtwork(request) {
+  const cache = await caches.open(artwork).catch(() => null);
+  const cached = await cache?.match(request).catch(() => null);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (response.ok && cache) await cache.put(request, response.clone()).catch(() => {});
+  return response;
 }

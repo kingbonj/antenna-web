@@ -882,6 +882,83 @@ def featured_items(browser, base):
     context.close()
 
 
+def featured_artwork(browser, base, root):
+    context = browser.new_context(viewport={"width": 390, "height": 820}, is_mobile=True, has_touch=True)
+    page = context.new_page()
+    artwork_requests = []
+    page.on("request", lambda request: artwork_requests.append(urlsplit(request.url).path)
+            if "/assets/featured/" in request.url else None)
+    page.goto(base, wait_until="domcontentloaded")
+    page.wait_for_function("navigator.serviceWorker.controller !== null")
+    manifest = page.evaluate("""async () => (await import('./artwork.js?v=1')).bannerArtwork""")
+    generated = [entry for entry in manifest if entry["src"].startswith("./assets/featured/")]
+    assert len({entry["id"] for entry in generated}) >= 20
+    assert all((root / entry["src"]).is_file() and (root / entry["preview"]).is_file() for entry in generated)
+    assert not artwork_requests
+
+    art = page.locator(".hero-background")
+    featured = page.locator(".hero h2")
+    opener = page.get_by_role("button", name="Change banner artwork", exact=True)
+    picker = page.get_by_role("dialog", name="Choose banner artwork")
+    search = picker.get_by_role("searchbox", name="Search artwork")
+    opener.click()
+    expect(picker.locator(".artwork-option")).to_have_count(25)
+    picker.get_by_role("button", name="Load more", exact=True).click()
+    expect(picker.locator(".artwork-option")).to_have_count(len(manifest) + 1)
+    search.fill("shortwave")
+    choice = picker.get_by_role("button", name="Shortwave", exact=True)
+    expect(choice.locator("img")).to_have_attribute("src", "./assets/featured/shortwave-dial-preview.webp")
+    assert not any(path.endswith("/shortwave-dial.webp") for path in artwork_requests)
+    choice.click()
+    expect(art).to_have_attribute("src", "./assets/featured/shortwave-dial.webp")
+    page.wait_for_function("document.querySelector('.hero-background').naturalWidth > 500")
+    expect(opener).to_be_focused()
+    expect(featured).to_have_text("Classic Vinyl HD")
+
+    page.get_by_role("button", name="Change featured item", exact=True).click()
+    featured_picker = page.get_by_role("dialog", name="Choose featured item")
+    featured_picker.get_by_role("searchbox").fill("KEXP")
+    featured_picker.locator(".feature-option").filter(has_text="KEXP").first.click()
+    expect(featured).to_contain_text("KEXP")
+    expect(art).to_have_attribute("src", "./assets/featured/shortwave-dial.webp")
+
+    page.get_by_role("link", name="Chipplayer", exact=True).click()
+    expect(art).to_have_attribute("src", "./assets/chip-featured.webp")
+    opener.click()
+    picker.press("Escape")
+    expect(opener).to_be_focused()
+    opener.click()
+    page.go_back()
+    expect(picker).to_have_count(0)
+    expect(page.locator("#content")).to_be_focused()
+    expect(art).to_have_attribute("src", "./assets/featured/shortwave-dial.webp")
+    context.set_offline(True)
+    page.reload(wait_until="domcontentloaded")
+    expect(featured).to_contain_text("KEXP")
+    page.wait_for_function("document.querySelector('.hero-background').naturalWidth > 500")
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    opener.click()
+    search.fill("shortwave")
+    expect(choice).to_have_attribute("aria-pressed", "true")
+    search.fill("")
+    picker.get_by_role("button", name="Default artwork", exact=True).click()
+    expect(art).to_have_attribute("src", "./assets/jazz.webp")
+    expect(featured).to_contain_text("KEXP")
+    context.close()
+
+    uncontrolled = browser.new_context(service_workers="block")
+    page = uncontrolled.new_page()
+    page.goto(base, wait_until="domcontentloaded")
+    page.get_by_role("button", name="Change banner artwork", exact=True).click()
+    page.get_by_role("searchbox", name="Search artwork").fill("shortwave")
+    page.get_by_role("button", name="Shortwave", exact=True).click()
+    page.wait_for_function("""async () => {
+        const cache = await caches.open('antenna-web-featured-artwork-v1');
+        return Boolean(await cache.match('./assets/featured/shortwave-dial.webp'));
+    }""")
+    uncontrolled.close()
+
+
 def featured_catalogue_search(browser, base):
     context = browser.new_context()
     page = context.new_page()
@@ -1117,6 +1194,7 @@ def main():
                 result_pagination(browser, base)
                 chipplayer(browser, base, offline_audio)
                 featured_items(browser, base)
+                featured_artwork(browser, base, root)
                 featured_catalogue_search(browser, base)
                 if args.engine == "chromium":
                     copy_links(browser, base)

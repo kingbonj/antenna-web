@@ -82,6 +82,7 @@ async function importLibrary() {
     if (value !== defaults[name]) combined.settings[name] = value;
   }
   combined.settings.views = {...library.settings.views, ...desktopSettings.views};
+  combined.settings.artwork = {...library.settings.artwork, ...desktopSettings.artwork};
   const data = JSON.stringify(JSON.stringify(combined));
   const snapshot = JSON.stringify(JSON.stringify({snapshot:catalogue}));
   await window.webContents.executeJavaScript(`(async () => {

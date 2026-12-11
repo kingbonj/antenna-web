@@ -34,7 +34,8 @@ Minimising Antenna Desktop hides its window in the system tray and continues pla
 - Enable **Desktop notifications** under Settings to receive system alerts for completed downloads and app updates. Use **Send test notification** to check delivery. The web app asks for browser permission before sending notifications.
 - Use the view buttons beside each library page heading to switch between a list and tiles. Antenna remembers the choice separately for Stations, Favorites, Podcasts, OTR, Chipplayer and Signals.
 - Result lists start with up to 25 items. Select **Load more** at the bottom to display the next batch and fetch additional catalogue results when needed.
-- Select **Change** on a featured banner to search the section’s full local collection and any online catalogue it uses for discovery. You can also select **Feature a result** while searching. Antenna remembers the selection locally. **Use default** restores the original selection for that section.
+- Select **Change item** on a featured banner to search the section’s full local collection and any online catalogue it uses for discovery. You can also select **Feature a result** while searching. Antenna remembers the selection locally. **Use default** restores the original selection for that section.
+- Select **Artwork** on a featured banner to give that section a different background. Search the artwork pool by genre or subject, or choose **Default artwork** to restore the original. Antenna downloads new artwork as you browse or select it and keeps viewed artwork available offline.
 - Use the fullscreen button or **Ctrl+Shift+F** to hide the browser and window controls. Press Escape to leave fullscreen.
 - Use **Copy link** on a station, podcast, feed, episode or article to copy its address. On a local checkout, directory station links open the hosted Antenna app, and private stream and feed links use the source address.
 - The app, bundled directories and saved items can load offline after the first successful visit. Live radio, OTR recordings and online discovery use an internet connection.
@@ -74,3 +75,5 @@ Run `scripts/smoke.py --engine chromium` or `scripts/smoke.py --engine webkit` w
 ## License and credits
 
 Antenna Web is a browser port of Antenna, which Nebletech Industries develops as a fork of RadioDroid by Alex Segler and its contributors. The port includes Antenna's artwork and public feed metadata. The [GNU General Public License, version 3](LICENCE) covers the application. [Attribution](NOTICE.md)
+
+The featured banner pool includes 20 original ImageGen scenes. [Artwork and generation prompts](assets/featured/README.md)
