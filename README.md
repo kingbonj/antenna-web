@@ -39,6 +39,7 @@ Minimising Antenna Desktop hides its window in the system tray and continues pla
 - Select **Artwork** on a featured banner to give that section a different background. Search the artwork pool by genre or subject, or choose **Default artwork** to restore the original. Antenna downloads new artwork as you browse or select it and keeps viewed artwork available offline.
 - Use the fullscreen button or **Ctrl+Shift+F** to hide the browser and window controls. Press Escape to leave fullscreen.
 - Use **Copy link** on a station, podcast, feed, episode or article to copy its address. On a local checkout, directory station links open the hosted Antenna app, and private stream and feed links use the source address.
+- Select **Ask ChatGPT** on a Signals article to open ChatGPT with a prompt for a short summary, analysis, opinion and further reading. The link includes the article title and publisher URL. Review the prompt and press Send in ChatGPT.
 - The app, bundled directories and saved items can load offline after the first successful visit. Live radio, OTR recordings and online discovery use an internet connection.
 
 ## Browser compatibility and privacy

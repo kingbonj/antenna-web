@@ -23,6 +23,7 @@ const paths = {
   volume: '<path d="M4 9v6h4l5 4V5L8 9zm12 0a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/>',
   mute: '<path d="M4 9v6h4l5 4V5L8 9zm12 1 5 5m0-5-5 5"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  sparkles: '<path d="M12 2c0 6 3 9 9 9-6 0-9 3-9 9 0-6-3-9-9-9 6 0 9-3 9-9ZM5 16v6m-3-3h6M20 2v4m-2-2h4"/>',
   close: '<path d="m6 6 12 12m0-12L6 18"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',

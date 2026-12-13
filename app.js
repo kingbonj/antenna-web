@@ -1,10 +1,10 @@
-import {button, element, icon, image} from "./ui.js?v=8";
+import {button, element, icon, image} from "./ui.js?v=9";
 import {bannerArtwork, cacheUncontrolledArtwork} from "./artwork.js?v=1";
 import {historyLimit, playbackHistory} from "./history.mjs?v=1";
 import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres, hasStationGenre,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=9";
-import {Player, formatTime} from "./player.js?v=23";
+import {Player, formatTime} from "./player.js?v=24";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
   fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder} from "./offline.js?v=3";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
@@ -1013,12 +1013,12 @@ function episodeRow(item, queue, showSeries = false) {
     episodeActions(item), asset("general_headphones"));
 }
 
-function externalLink(label, address, iconOnly = false) {
+function externalLink(label, address, iconOnly = false, symbol = "link") {
   const link = element("a", iconOnly ? "icon-button" : "button small outlined");
   link.href = address;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
-  link.append(icon("link"));
+  link.append(icon(symbol));
   if (iconOnly) {
     link.title = label;
     link.setAttribute("aria-label", label);
@@ -1453,11 +1453,28 @@ function signalsPage() {
   return page;
 }
 
+function articleChatLink(item, iconOnly = false) {
+  const articleUrl = safeUrl(item.link);
+  if (!articleUrl) return null;
+  const title = item.title.replace(/\s+/g, " ").trim().slice(0, 240);
+  const chat = new URL("https://chatgpt.com/");
+  chat.searchParams.set("q", [
+    "Read the linked article and briefly summarise its main points. Explain why they matter and flag any gaps in the evidence. Give a short, reasoned opinion clearly labelled as your assessment.",
+    "Suggest two or three credible sources for further reading on the topic, with direct links and a short note on each. If you can’t access the article, say so and offer topic context without guessing what the article says.",
+    `Article title: ${JSON.stringify(title)}`,
+    `Article URL: ${articleUrl}`,
+  ].join("\n\n"));
+  const link = externalLink(iconOnly ? `Ask ChatGPT about ${item.title}` : "Ask ChatGPT", chat.href, iconOnly, "sparkles");
+  link.classList.remove("small");
+  return link;
+}
+
 function articleRow(item, showPreview = false) {
   const saved = library.saved.some((entry) => entry.id === item.id);
   const row = resultRow(item, [item.publisher, displayDate(item.date)].filter(Boolean).join(" · "), () => openArticle(item), [
     action("bookmark", saved ? "Remove saved article" : "Save article", () => toggleSaved(item), {pressed:saved}),
     copyAction(item),
+    articleChatLink(item, true),
   ], httpsUrl(item.image) ? asset("general_signal") : null);
   const mainAction = row.firstElementChild;
   mainAction.dataset.articleId = item.id;
@@ -1518,6 +1535,8 @@ function detailPage() {
     actions.append(button(saved ? "Remove saved copy" : "Save offline", () => toggleSaved(article), {symbol:"bookmark"}));
     const address = itemLink(article);
     if (address) actions.append(button("Copy link", () => copyLink(address), {symbol:"copy"}));
+    const chat = route === "signals" && articleChatLink(article);
+    if (chat) actions.append(chat);
     if (article.link) {
       const link = element("a","button outlined");
       link.href = article.link;

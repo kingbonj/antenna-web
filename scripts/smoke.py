@@ -187,6 +187,7 @@ def run(browser, base, output, offline_audio):
     expect(page.locator(".result-list")).to_have_css("display", "grid")
     page.get_by_role("button", name="First fixture article Test publisher").click()
     expect(page.get_by_role("heading", name="First fixture article")).to_be_visible()
+    expect(page.get_by_role("link", name="Ask ChatGPT", exact=True)).to_be_visible()
     page.get_by_role("link", name="Podcasts", exact=True).click()
     page.get_by_role("button", name="Downloads", exact=True).click()
     expect(layout_button(page, "Tile view")).to_have_attribute("aria-pressed", "true")
@@ -565,8 +566,29 @@ def signals_timeline(browser, base, root):
     page.get_by_role("button", name="Clear search").click()
     expect(stories).to_have_count(3)
 
+    ask = page.get_by_role("link", name="Ask ChatGPT about Older illustrated story", exact=True)
+    chat_url = ask.get_attribute("href")
+    chat = urlsplit(chat_url)
+    prompt = parse_qs(chat.query)["q"][0]
+    assert (chat.scheme, chat.netloc, chat.path) == ("https", "chatgpt.com", "/")
+    assert 'Article title: "Older illustrated story"' in prompt
+    assert "Article URL: https://signals.example/articles/story/" in prompt
+    assert "summarise" in prompt and "opinion" in prompt and "further reading" in prompt
+    assert "Before the illustration" not in prompt
+    expect(page.get_by_role("link", name="Ask ChatGPT about Undated dispatch", exact=True)).to_have_count(0)
+
     page.locator(".result-main").filter(has_text="Older illustrated story").click()
     expect(page.get_by_role("heading", name="Older illustrated story")).to_be_focused()
+    reader_ask = page.get_by_role("link", name="Ask ChatGPT", exact=True)
+    expect(reader_ask).to_have_attribute("href", chat_url)
+    expect(reader_ask).to_have_attribute("rel", "noopener noreferrer")
+    page.context.route("https://chatgpt.com/**", lambda route: route.fulfill(body="ChatGPT handoff", content_type="text/html"))
+    with page.context.expect_page() as opened:
+        reader_ask.click()
+    chat_page = opened.value
+    expect(chat_page.locator("body")).to_have_text("ChatGPT handoff")
+    assert parse_qs(urlsplit(chat_page.url).query)["q"] == [prompt]
+    chat_page.close()
     expect(page.locator(".article-image img")).to_have_count(1)
     image = page.get_by_role("img", name="A map of the route")
     expect(image).to_have_attribute("src", "https://signals.example/articles/story/diagram.png")

@@ -1,4 +1,4 @@
-import {icon} from "./ui.js?v=8";
+import {icon} from "./ui.js?v=9";
 import {stationStreams, stationWebsite} from "./sources.js?v=9";
 import {decodeChip} from "./chiptunes.js?v=9";
 import {offlineEpisode} from "./offline.js?v=3";
