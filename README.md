@@ -20,7 +20,7 @@ You can use Antenna in a normal browser tab too. Chrome and Edge recognize the m
 
 On x86-64 Linux, start the local Antenna server on port 8000, then run `python3 scripts/install-desktop.py` using Python 3.11 or newer and `unzip`. Open **Antenna Desktop** from the applications menu. The installer verifies the Electron release checksum and installs the runtime for your user account.
 
-Minimising Antenna Desktop hides its window in the system tray and continues playback. Use **Show Antenna** or reopen the launcher to restore the same window. The window’s close button and **Quit Antenna** in the tray both exit the app. Antenna Desktop keeps its library in a separate profile from the Chrome PWA.
+Minimising or closing the Antenna Desktop window hides it in the system tray and keeps audio playing. Use **Show Antenna** or reopen the launcher to restore the same window. Select **Quit Antenna** in the tray to exit. Antenna Desktop keeps its library in a separate profile from the Chrome PWA.
 
 ## Listen and read
 

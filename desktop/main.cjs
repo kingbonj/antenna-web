@@ -122,6 +122,11 @@ async function createWindow() {
     webPreferences:{preload:path.join(__dirname, "preload.cjs"), sandbox:true, contextIsolation:true, nodeIntegration:false},
   });
   window.on("minimize", () => { if (tray && !quitting) window.hide(); });
+  window.on("close", (event) => {
+    if (!tray || quitting) return;
+    event.preventDefault();
+    window.hide();
+  });
   window.webContents.on("will-navigate", (event, value) => {
     if (appPage(value)) return;
     event.preventDefault();
