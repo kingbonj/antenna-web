@@ -1457,13 +1457,16 @@ function articleChatLink(item, iconOnly = false) {
   const articleUrl = safeUrl(item.link);
   if (!articleUrl) return null;
   const title = item.title.replace(/\s+/g, " ").trim().slice(0, 240);
+  const feedText = (item.text || "").trim().replace(/\s+/g, " ");
+  const excerpt = feedText.match(/^.{1,320}/u)?.[0] || "";
   const chat = new URL("https://chatgpt.com/");
   chat.searchParams.set("q", [
     "Read the linked article and briefly summarise its main points. Explain why they matter and flag any gaps in the evidence. Give a short, reasoned opinion clearly labelled as your assessment.",
-    "Suggest two or three credible sources for further reading on the topic, with direct links and a short note on each. If you can’t access the article, say so and offer topic context without guessing what the article says.",
+    "Suggest two or three credible sources for further reading on the topic, with direct links and a short note on each. If you can’t access the article, say so and base your summary on the RSS excerpt when available. Flag what the excerpt leaves unclear and avoid guessing what the full article says.",
     `Article title: ${JSON.stringify(title)}`,
     `Article URL: ${articleUrl}`,
-  ].join("\n\n"));
+    excerpt && `RSS excerpt: ${JSON.stringify(excerpt.length < feedText.length ? `${excerpt.trimEnd()}…` : excerpt)}`,
+  ].filter(Boolean).join("\n\n"));
   const link = externalLink(iconOnly ? `Ask ChatGPT about ${item.title}` : "Ask ChatGPT", chat.href, iconOnly, "sparkles");
   link.classList.remove("small");
   return link;

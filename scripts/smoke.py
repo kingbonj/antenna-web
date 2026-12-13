@@ -551,7 +551,8 @@ def signals_timeline(browser, base, root):
     def relay_feed(route):
         relay_requests.extend(parse_qs(urlsplit(route.request.url).query)["rss_url"])
         route.fulfill(json={"status": "ok", "feed": {"title": "Unavailable"}, "items": [
-            {"title": "Story from the relay", "guid": "relay", "pubDate": "2026-12-03T12:00:00Z"},
+            {"title": "Story from the relay", "guid": "relay", "pubDate": "2026-12-03T12:00:00Z",
+             "link": "https://signals.example/articles/relay/", "description": ("🌙" * 330) + "Outside the excerpt"},
         ]}, headers=cors)
 
     page.route("https://api.rss2json.com/v1/api.json?*", relay_feed)
@@ -574,7 +575,9 @@ def signals_timeline(browser, base, root):
     assert 'Article title: "Older illustrated story"' in prompt
     assert "Article URL: https://signals.example/articles/story/" in prompt
     assert "summarise" in prompt and "opinion" in prompt and "further reading" in prompt
-    assert "Before the illustration" not in prompt
+    assert 'RSS excerpt: "Before the illustration. Route caption. After the illustration."' in prompt
+    assert "base your summary on the RSS excerpt" in prompt
+    assert "window.untrustedFeedRan" not in prompt and "<img" not in prompt
     expect(page.get_by_role("link", name="Ask ChatGPT about Undated dispatch", exact=True)).to_have_count(0)
 
     page.locator(".result-main").filter(has_text="Older illustrated story").click()
@@ -621,6 +624,9 @@ def signals_timeline(browser, base, root):
     page.locator(".result-main").filter(has_text="Unavailable").click()
     page.get_by_role("button", name="Use relay for this feed").click()
     expect(page.get_by_text("Story from the relay", exact=True)).to_be_visible()
+    relay_chat = page.get_by_role("link", name="Ask ChatGPT about Story from the relay", exact=True).get_attribute("href")
+    relay_prompt = parse_qs(urlsplit(relay_chat).query)["q"][0]
+    assert json.loads(relay_prompt.split("RSS excerpt: ")[1]) == "🌙" * 320 + "…"
     page.reload(wait_until="domcontentloaded")
     expect(stories).to_have_text(["Story from the relay", "Newest dispatch", "Older illustrated story", "Undated dispatch"])
     assert relay_requests == [feeds[2]["url"], feeds[2]["url"]]
