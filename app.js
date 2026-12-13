@@ -17,6 +17,10 @@ const node = (id) => document.getElementById(id);
 const main = node("content");
 const input = node("query");
 const dialog = node("dialog");
+const askTrack = node("ask-track") || externalLink("Ask ChatGPT about current audio", chatGptHome, true, "sparkles");
+askTrack.id = "ask-track";
+askTrack.hidden = true;
+if (!askTrack.isConnected) node("copy-track").after(askTrack);
 const standaloneMode = matchMedia("(display-mode: standalone)");
 const routes = {stations:"Stations", favorites:"Favorites", podcasts:"Podcasts", otr:"Old Time Radio", chipplayer:"Chipplayer",
   signals:"Signals", history:"History", settings:"Settings"};
@@ -144,7 +148,7 @@ function changePlaybackHistory(update) {
 }
 
 function recordPlayback(track, song, firstStationEntry) {
-  if (song) node("ask-track").href = chatDestination(promptFor(track, {song}));
+  if (song) askTrack.href = chatDestination(promptFor(track, {song}));
   const {text, images, body, ...record} = track;
   if (track.kind === "episode" && !track.otr && text) record.chatExcerpt = chatExcerpt(text);
   const id = firstStationEntry || crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
@@ -188,10 +192,9 @@ function applyTheme() {
 }
 
 function updateNowPlaying(track, playing, requestedChip) {
-  const ask = node("ask-track");
-  ask.hidden = !track;
-  if (track) ask.href = chatDestination(promptFor(track, {song:player.currentSong}));
-  else ask.removeAttribute("href");
+  askTrack.hidden = !track;
+  if (track) askTrack.href = chatDestination(promptFor(track, {song:player.currentSong}));
+  else askTrack.removeAttribute("href");
   main.querySelectorAll("[data-track]").forEach((row) => {
     const active = row.dataset.track === track?.id && playing;
     const loading = row.dataset.track === requestedChip?.id;
@@ -224,7 +227,7 @@ const player = new Player({
     save();
   },
 });
-node("ask-track").addEventListener("click", (event) => {
+askTrack.addEventListener("click", (event) => {
   const track = player.track;
   if (!track) return;
   openChatPrompt(event, promptFor(track, {song:player.currentSong, duration:player.audio.duration}));

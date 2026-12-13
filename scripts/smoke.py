@@ -94,6 +94,28 @@ def prompt_at(link):
     return parse_qs(address.query)["q"][0]
 
 
+def stale_app_shell(browser, base):
+    context = browser.new_context(service_workers="block")
+    page = context.new_page()
+
+    def send_stale_page(route):
+        response = route.fetch()
+        html = re.sub(r'app\.js\?v=\d+', 'app.js?v=33', response.text())
+        html = re.sub(r'<a\b[^>]*\bid="ask-track"[^>]*></a>', '', html)
+        route.fulfill(response=response, body=html)
+
+    page.route(base, send_stale_page)
+    page.goto(base, wait_until="domcontentloaded")
+    expect(page.get_by_role("heading", name="Classic Vinyl HD")).to_be_visible()
+    expect(page.locator("#ask-track")).to_be_attached()
+    expect(page.locator("#ask-track")).to_be_hidden()
+    page.route("https://icecast.walmradio.com:8443/classic", lambda route:
+        route.fulfill(body=audio_fixture(), content_type="audio/wav"))
+    page.get_by_role("button", name="Play station", exact=True).click()
+    expect(page.get_by_role("link", name="Ask ChatGPT about current audio")).to_be_visible()
+    context.close()
+
+
 def run(browser, base, output, offline_audio):
     context = browser.new_context(viewport={"width": 1440, "height": 1000})
     fixtures = {
@@ -1720,6 +1742,8 @@ def check_settings_updates(browser, base, checkout):
     expect(catalogue_status).to_have_text("The source library was updated.")
     latest_counts = counts.inner_text()
     assert latest_counts != new_counts
+    # Reproduce an older HTML response still available at the origin after the update installs.
+    index.write_text(html)
     page.get_by_role("button", name="Reload Antenna", exact=True).click()
     expect(page.get_by_text(f"Build {new_build} · Nebletech Industries", exact=True)).to_be_visible()
     expect(counts).to_have_text(latest_counts)
@@ -1759,6 +1783,7 @@ def main():
                 featured_artwork(browser, base, root)
                 featured_catalogue_search(browser, base)
                 if args.engine == "chromium":
+                    stale_app_shell(browser, base)
                     copy_links(browser, base)
                     chat_conversation(browser, base)
                     settings_updates(browser, root)
@@ -1772,6 +1797,7 @@ def main():
             if args.engine == "chromium":
                 print("chromium: station and player clipboard checks passed")
                 print("chromium: ChatGPT conversation preference, clipboard handoff and fallback passed")
+                print("chromium: startup with stale HTML and reload from the updated cached shell passed")
                 print("chromium: settings preferences, offline catalogue, and independent library and app updates passed")
                 print("chromium: native notification opt-in and desktop install control checks passed")
                 print("chromium: track-change notifications, live radio metadata and playback history checks passed")

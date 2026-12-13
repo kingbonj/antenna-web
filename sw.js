@@ -1,5 +1,5 @@
 const cachePrefix = "antenna-web-shell-";
-const shell = cachePrefix + "v42";
+const shell = cachePrefix + "v43";
 const downloads = "antenna-web-downloads-v1";
 const artwork = "antenna-web-featured-artwork-v1";
 const soundFonts = "antenna-web-soundfonts-v1";
@@ -8,9 +8,12 @@ const artworkDirectory = new URL("./assets/featured/", self.registration.scope).
 const chipCatalogue = new URL("./data/chip-catalogue.json?v=2", self.registration.scope).href;
 const chipGameListings = new URL("./data/chip-game-listings.json?v=1", self.registration.scope).href;
 const midiSoundFont = new URL("./vendor/timgm6mb/TimGM6mb.sf2?v=1", self.registration.scope).href;
-const appEntry = "./app.js?v=36";
+const appEntry = "./app.js?v=37";
+const build = new URL(appEntry, self.location.href).searchParams.get("v");
+const indexPage = `./index.html?v=${build}`;
+const appPages = new Set([new URL(self.registration.scope).pathname, new URL(indexPage, self.registration.scope).pathname]);
 const resources = [
-  "./index.html", "./styles.css?v=22", appEntry, "./artwork.js?v=1", "./updates.js?v=2", "./notifications.js?v=2", "./offline.js?v=3",
+  indexPage, "./styles.css?v=22", appEntry, "./artwork.js?v=1", "./updates.js?v=2", "./notifications.js?v=2", "./offline.js?v=3",
   "./ui.js?v=9", "./player.js?v=25", "./history.mjs?v=1", "./radio-metadata.js?v=1", "./sources.js?v=10", "./chiptunes.js?v=10", "./chip-worker.js?v=6", "./manifest.webmanifest", "./chat-prompts.js?v=1",
   "./vendor/lamejs/lamejs.mjs",
   "./data/stations.json", "./data/feeds.json", "./data/podcasts.json",
@@ -24,11 +27,17 @@ const urls = new Set(resources.map((resource) => new URL(resource, self.registra
 
 self.addEventListener("install", (event) => {
   const requests = resources.map((url) => new Request(url, {cache:"reload"}));
-  event.waitUntil(caches.open(shell).then((cache) => cache.addAll(requests)).then(() => self.skipWaiting()));
+  event.waitUntil((async () => {
+    const cache = await caches.open(shell);
+    await cache.addAll(requests);
+    const page = await cache.match(indexPage);
+    if (!(await page?.text())?.includes(`src="${appEntry}"`)) throw new Error("Antenna page and app build differ");
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("message", (event) => {
-  if (event.data === "app-build") event.ports[0]?.postMessage(new URL(appEntry, self.location.href).searchParams.get("v"));
+  if (event.data === "app-build") event.ports[0]?.postMessage(build);
 });
 
 self.addEventListener("notificationclick", (event) => {
@@ -61,7 +70,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   if (request.headers.has("Range")) return;
-  if (request.mode === "navigate" && request.url.startsWith(self.registration.scope)) {
+  if (request.mode === "navigate" && request.url.startsWith(self.registration.scope) && appPages.has(new URL(request.url).pathname)) {
     event.respondWith(navigate(request));
   } else if (request.destination === "image" && request.url.startsWith(artworkDirectory) && /^[a-z0-9-]+\.webp$/.test(request.url.slice(artworkDirectory.length))) {
     event.respondWith(serveArtwork(request));
@@ -96,12 +105,8 @@ async function serveDownload(request) {
 }
 
 async function navigate(request) {
-  try {
-    const response = await fetch(request);
-    if (response.ok) return response;
-  } catch {}
   const cache = await caches.open(shell);
-  return await cache.match("./index.html") || Response.error();
+  return await cache.match(indexPage) || fetch(request, {cache:"reload"});
 }
 
 async function asset(request, cacheName = shell, cacheOnDemand = false) {
