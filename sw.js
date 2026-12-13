@@ -1,5 +1,5 @@
 const cachePrefix = "antenna-web-shell-";
-const shell = cachePrefix + "v43";
+const shell = cachePrefix + "v44";
 const downloads = "antenna-web-downloads-v1";
 const artwork = "antenna-web-featured-artwork-v1";
 const soundFonts = "antenna-web-soundfonts-v1";
@@ -8,7 +8,7 @@ const artworkDirectory = new URL("./assets/featured/", self.registration.scope).
 const chipCatalogue = new URL("./data/chip-catalogue.json?v=2", self.registration.scope).href;
 const chipGameListings = new URL("./data/chip-game-listings.json?v=1", self.registration.scope).href;
 const midiSoundFont = new URL("./vendor/timgm6mb/TimGM6mb.sf2?v=1", self.registration.scope).href;
-const appEntry = "./app.js?v=37";
+const appEntry = "./app.js?v=38";
 const build = new URL(appEntry, self.location.href).searchParams.get("v");
 const indexPage = `./index.html?v=${build}`;
 const appPages = new Set([new URL(self.registration.scope).pathname, new URL(indexPage, self.registration.scope).pathname]);
