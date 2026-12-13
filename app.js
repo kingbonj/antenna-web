@@ -5,7 +5,7 @@ import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=10";
 import {Player, formatTime} from "./player.js?v=25";
-import {chatGptHome, chatConversationUrl, chatExcerpt, chatPrompt} from "./chat-prompts.js?v=1";
+import {chatConversationUrl, chatExcerpt, chatPrompt} from "./chat-prompts.js?v=1";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
   fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder} from "./offline.js?v=3";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
@@ -17,7 +17,7 @@ const node = (id) => document.getElementById(id);
 const main = node("content");
 const input = node("query");
 const dialog = node("dialog");
-const askTrack = node("ask-track") || externalLink("Ask ChatGPT about current audio", chatGptHome, true, "sparkles");
+const askTrack = node("ask-track") || externalLink("Ask ChatGPT about current audio", "#settings", true, "sparkles");
 askTrack.id = "ask-track";
 askTrack.hidden = true;
 if (!askTrack.isConnected) node("copy-track").after(askTrack);
@@ -148,7 +148,6 @@ function changePlaybackHistory(update) {
 }
 
 function recordPlayback(track, song, firstStationEntry) {
-  if (song) askTrack.href = chatDestination(promptFor(track, {song}));
   const {text, images, body, ...record} = track;
   if (track.kind === "episode" && !track.otr && text) record.chatExcerpt = chatExcerpt(text);
   const id = firstStationEntry || crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
@@ -193,7 +192,7 @@ function applyTheme() {
 
 function updateNowPlaying(track, playing, requestedChip) {
   askTrack.hidden = !track;
-  if (track) askTrack.href = chatDestination(promptFor(track, {song:player.currentSong}));
+  if (track) setChatDestination(askTrack);
   else askTrack.removeAttribute("href");
   main.querySelectorAll("[data-track]").forEach((row) => {
     const active = row.dataset.track === track?.id && playing;
@@ -1055,11 +1054,9 @@ function promptFor(item, {song, duration} = {}) {
   return chatPrompt(item, {song, game, duration});
 }
 
-function chatDestination(prompt, conversation = readChatConversation()) {
-  if (conversation) return conversation;
-  const address = new URL(chatGptHome);
-  address.searchParams.set("q", prompt);
-  return address.href;
+function setChatDestination(link, conversation = readChatConversation()) {
+  link.href = conversation || "#settings";
+  link.target = conversation ? "_blank" : "_self";
 }
 
 function showChatPrompt(conversation, prompt) {
@@ -1072,10 +1069,19 @@ function showChatPrompt(conversation, prompt) {
 }
 
 async function openChatPrompt(event, prompt) {
-  const conversation = readChatConversation();
-  event.currentTarget.href = chatDestination(prompt, conversation);
-  if (!conversation) return;
   event.preventDefault();
+  const conversation = readChatConversation();
+  setChatDestination(event.currentTarget, conversation);
+  if (!conversation) {
+    const focus = () => node("chat-conversation-url")?.focus();
+    if (route === "settings") focus();
+    else {
+      window.addEventListener("hashchange", focus, {once:true});
+      location.hash = "settings";
+    }
+    toast("Save your ChatGPT conversation to continue.");
+    return;
+  }
   try {
     await navigator.clipboard.writeText(prompt);
   } catch {
@@ -1089,7 +1095,8 @@ async function openChatPrompt(event, prompt) {
 
 function askChatGPT(item, {iconOnly = true, song} = {}) {
   const prompt = promptFor(item, {song});
-  const link = externalLink(iconOnly ? `Ask ChatGPT about ${song?.title || item.title}` : "Ask ChatGPT", chatDestination(prompt), iconOnly, "sparkles");
+  const link = externalLink(iconOnly ? `Ask ChatGPT about ${song?.title || item.title}` : "Ask ChatGPT", "#settings", iconOnly, "sparkles");
+  setChatDestination(link);
   link.classList.remove("small");
   link.addEventListener("click", (event) => openChatPrompt(event, prompt));
   return link;
@@ -2211,10 +2218,11 @@ function chatSettings() {
   const section = settingsSection("ChatGPT");
   const form = element("form", "settings-choices chat-settings");
   const address = element("input");
+  address.id = "chat-conversation-url";
   address.type = "url";
   address.value = readChatConversation();
   address.setAttribute("aria-describedby", "chat-settings-description");
-  const description = element("p", "settings-description", "Use the address of an existing ChatGPT conversation to keep Antenna prompts in one place. Antenna opens the chat and copies the prompt for you to paste and send. Clear the address to use new chats.");
+  const description = element("p", "settings-description", "Save the address of an existing ChatGPT conversation. Ask ChatGPT opens that conversation and copies the prompt for you to paste and send.");
   description.id = "chat-settings-description";
   const saveAddress = element("button", "button small outlined", "Save conversation");
   saveAddress.type = "submit";
@@ -2232,7 +2240,7 @@ function chatSettings() {
       else localStorage.removeItem(chatConversationKey);
       address.value = conversation;
       if (player.track) updateNowPlaying(player.track, player.playing, player.pendingChip?.track);
-      toast(conversation ? "ChatGPT conversation saved on this device." : "Ask ChatGPT will open a new chat.");
+      toast(conversation ? "ChatGPT conversation saved on this device." : "ChatGPT conversation removed. Save an address to use Ask ChatGPT.");
     } catch { toast("Couldn’t save the ChatGPT preference."); }
   });
   form.append(labeledField("ChatGPT conversation URL", address), saveAddress);

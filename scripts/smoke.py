@@ -61,6 +61,7 @@ PODCAST = """<rss version="2.0"><channel><title>Fixture podcast</title><item>
 </item></channel></rss>"""
 OPML = """<opml version="2.0"><body><outline text="Additional fixture feed"
 xmlUrl="https://fixture.example/extra.xml" /></body></opml>"""
+CHAT_CONVERSATION = "https://chatgpt.com/c/11111111-2222-4333-8444-555555555555"
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -89,9 +90,23 @@ def layout_button(page, label):
 
 
 def prompt_at(link):
-    address = urlsplit(link.get_attribute("href"))
-    assert (address.scheme, address.netloc, address.path) == ("https", "chatgpt.com", "/")
-    return parse_qs(address.query)["q"][0]
+    page = link.page
+    page.evaluate("""address => {
+        localStorage.setItem('antenna-chatgpt-conversation', address);
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {writeText: async () => { throw new DOMException('Denied', 'NotAllowedError'); }}
+        });
+    }""", CHAT_CONVERSATION)
+    try:
+        link.click()
+        dialog = page.get_by_role("dialog", name="Copy prompt for ChatGPT")
+        expect(dialog.get_by_role("link", name="Open conversation")).to_have_attribute("href", CHAT_CONVERSATION)
+        prompt = dialog.get_by_role("textbox", name="Prompt to copy").input_value()
+        dialog.get_by_role("button", name="Cancel", exact=True).click()
+        return prompt
+    finally:
+        page.evaluate("delete navigator.clipboard")
 
 
 def stale_app_shell(browser, base):
@@ -611,10 +626,7 @@ def signals_timeline(browser, base, root):
     assert "Article URL:" not in signed and "fixture-only" not in signed
 
     ask = page.get_by_role("link", name="Ask ChatGPT about Older illustrated story", exact=True)
-    chat_url = ask.get_attribute("href")
-    chat = urlsplit(chat_url)
-    prompt = parse_qs(chat.query)["q"][0]
-    assert (chat.scheme, chat.netloc, chat.path) == ("https", "chatgpt.com", "/")
+    prompt = prompt_at(ask)
     assert 'Article title: "Older illustrated story"' in prompt
     assert "Article URL: https://signals.example/articles/story/" in prompt
     assert "summarise" in prompt and "opinion" in prompt and "further reading" in prompt
@@ -627,15 +639,9 @@ def signals_timeline(browser, base, root):
     page.locator(".result-main").filter(has_text="Older illustrated story").click()
     expect(page.get_by_role("heading", name="Older illustrated story")).to_be_focused()
     reader_ask = page.get_by_role("link", name="Ask ChatGPT", exact=True)
-    expect(reader_ask).to_have_attribute("href", chat_url)
+    expect(reader_ask).to_have_attribute("href", CHAT_CONVERSATION)
     expect(reader_ask).to_have_attribute("rel", "noopener noreferrer")
-    page.context.route("https://chatgpt.com/**", lambda route: route.fulfill(body="ChatGPT handoff", content_type="text/html"))
-    with page.context.expect_page() as opened:
-        reader_ask.click()
-    chat_page = opened.value
-    expect(chat_page.locator("body")).to_have_text("ChatGPT handoff")
-    assert parse_qs(urlsplit(chat_page.url).query)["q"] == [prompt]
-    chat_page.close()
+    assert prompt_at(reader_ask) == prompt
     expect(page.locator(".article-image img")).to_have_count(1)
     image = page.get_by_role("img", name="A map of the route")
     expect(image).to_have_attribute("src", "https://signals.example/articles/story/diagram.png")
@@ -668,8 +674,7 @@ def signals_timeline(browser, base, root):
     page.locator(".result-main").filter(has_text="Unavailable").click()
     page.get_by_role("button", name="Use relay for this feed").click()
     expect(page.get_by_text("Story from the relay", exact=True)).to_be_visible()
-    relay_chat = page.get_by_role("link", name="Ask ChatGPT about Story from the relay", exact=True).get_attribute("href")
-    relay_prompt = parse_qs(urlsplit(relay_chat).query)["q"][0]
+    relay_prompt = prompt_at(page.get_by_role("link", name="Ask ChatGPT about Story from the relay", exact=True))
     assert json.loads(relay_prompt.split("RSS excerpt: ")[1]) == "🌙" * 320 + "…"
     page.reload(wait_until="domcontentloaded")
     expect(stories).to_have_text(["Story from the relay", "Newest dispatch", "Older illustrated story", "Undated dispatch"])
@@ -1235,13 +1240,17 @@ def copy_links(browser, base):
 
 
 def chat_conversation(browser, base):
-    address = "https://chatgpt.com/c/11111111-2222-4333-8444-555555555555"
+    address = CHAT_CONVERSATION
     context = browser.new_context(permissions=["clipboard-read", "clipboard-write"])
     context.route("https://chatgpt.com/**", lambda route: route.fulfill(body="ChatGPT handoff", content_type="text/html"))
     page = context.new_page()
-    page.goto(base + "#settings", wait_until="domcontentloaded")
+    page.goto(base, wait_until="domcontentloaded")
+    ask = page.locator(".hero").get_by_role("link", name="Ask ChatGPT about Classic Vinyl HD", exact=True)
     field = page.get_by_role("textbox", name="ChatGPT conversation URL")
     save = page.get_by_role("button", name="Save conversation")
+    ask.click()
+    expect(field).to_be_focused()
+    assert len(context.pages) == 1
     field.fill("https://chatgpt.com/share/public-snapshot")
     save.click()
     assert not field.evaluate("field => field.validity.valid")
@@ -1251,7 +1260,6 @@ def chat_conversation(browser, base):
     page.reload(wait_until="domcontentloaded")
     expect(field).to_have_value(address)
     page.get_by_role("link", name="Stations", exact=True).click()
-    ask = page.locator(".hero").get_by_role("link", name="Ask ChatGPT about Classic Vinyl HD", exact=True)
     expect(ask).to_have_attribute("href", address)
     with context.expect_page() as opened:
         ask.click()
@@ -1261,6 +1269,15 @@ def chat_conversation(browser, base):
     chat.close()
     expect(page.get_by_text("Prompt copied. Paste it into your ChatGPT conversation.")).to_be_visible()
     assert 'Station: "Classic Vinyl HD"' in page.evaluate("navigator.clipboard.readText()")
+
+    page.get_by_role("link", name="Podcasts", exact=True).click()
+    with context.expect_page() as opened:
+        page.locator(".hero").get_by_role("link", name=re.compile("^Ask ChatGPT about ")).click()
+    expect(opened.value.locator("body")).to_have_text("ChatGPT handoff")
+    assert opened.value.url == address
+    opened.value.close()
+    assert "overview of this podcast" in page.evaluate("navigator.clipboard.readText()")
+    page.get_by_role("link", name="Stations", exact=True).click()
 
     page.evaluate("""() => {
         navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
@@ -1279,7 +1296,10 @@ def chat_conversation(browser, base):
     field.fill("")
     save.click()
     page.get_by_role("link", name="Stations", exact=True).click()
-    assert 'Station: "Classic Vinyl HD"' in prompt_at(ask)
+    expect(ask).to_have_attribute("target", "_self")
+    ask.click()
+    expect(field).to_be_focused()
+    assert len(context.pages) == 1
     context.close()
 
 
