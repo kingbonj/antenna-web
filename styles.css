@@ -213,6 +213,8 @@ main[data-view=tiles] .chip-track-copy .result-main{padding-bottom:0}
 .settings-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .settings-choices label{display:grid;gap:6px;font-weight:650}
 .settings-choices select,.settings-choices input{width:100%;min-width:0;min-height:41px;padding:6px 9px;border:1px solid var(--edge);border-radius:9px;color:var(--text);background:var(--rail)}
+.chat-settings{grid-template-columns:minmax(0,1fr);justify-items:start}
+.chat-settings label{width:100%}
 .settings-update{display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap}
 .settings-update+.settings-update{margin-top:14px;padding-top:14px;border-top:1px solid var(--edge)}
 .settings-update .button,.settings-links .button{background:var(--rail)}
@@ -274,7 +276,8 @@ dialog::backdrop{background:#150f0bcc}
 .dialog-content .dialog-actions{display:flex;justify-content:end;gap:8px;flex-wrap:wrap;margin-top:6px}
 .dialog-content label:not(.check){display:grid;gap:5px}
 .dialog-content label.check{display:flex;gap:9px;align-items:flex-start}
-.dialog-content input:not([type=checkbox]),.dialog-content select{padding:9px 10px;min-width:0;width:100%;border:1px solid var(--edge);border-radius:8px;color:var(--text);background:var(--rail)}
+.dialog-content input:not([type=checkbox]),.dialog-content select,.dialog-content textarea{padding:9px 10px;min-width:0;width:100%;border:1px solid var(--edge);border-radius:8px;color:var(--text);background:var(--rail)}
+.dialog-content textarea{font:inherit;resize:vertical}
 .dialog-content ul{padding-left:22px;margin:0}
 .feature-choices{display:grid;gap:4px;max-height:45vh;overflow-y:auto;margin-top:9px;padding:4px}
 .feature-option{display:grid;justify-items:start;gap:3px;text-align:left;overflow-wrap:anywhere;padding:8px 10px;border:1px solid transparent;border-radius:8px;background:none;color:var(--text)}
@@ -346,6 +349,7 @@ dialog:has(.artwork-picker){width:min(760px,calc(100vw - 28px))}
   .player-tools .icon-button{width:32px;height:36px}
   .transport-buttons{gap:0}
   .transport-buttons .icon-button{width:32px}
+  .seek{width:108px;grid-template-columns:auto minmax(0,1fr) auto;gap:3px}
   .now-playing{gap:7px}
   .now-playing img{height:41px;width:41px}
   .transport-play{width:36px;height:36px}

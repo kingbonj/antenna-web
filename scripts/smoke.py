@@ -56,6 +56,7 @@ RSS = """<rss version="2.0"><channel><title>Test publisher</title><item>
 PODCAST = """<rss version="2.0"><channel><title>Fixture podcast</title><item>
 <title>Fixture episode</title><guid>episode</guid>
 <link>https://fixture.example/episodes/one</link>
+<description>How the fixture was made.</description>
 <enclosure url="https://fixture.example/episode.wav" type="audio/wav"/>
 </item></channel></rss>"""
 OPML = """<opml version="2.0"><body><outline text="Additional fixture feed"
@@ -85,6 +86,12 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 def layout_button(page, label):
     return page.get_by_role("group", name="View layout").get_by_role("button", name=label)
+
+
+def prompt_at(link):
+    address = urlsplit(link.get_attribute("href"))
+    assert (address.scheme, address.netloc, address.path) == ("https", "chatgpt.com", "/")
+    return parse_qs(address.query)["q"][0]
 
 
 def run(browser, base, output, offline_audio):
@@ -156,6 +163,11 @@ def run(browser, base, output, offline_audio):
     layout_button(page, "Tile view").click()
     page.get_by_role("searchbox", name="Search podcasts").fill("Fixture")
     page.get_by_role("button", name="Fixture podcast Fixture producer", exact=True).click()
+    podcast_prompt = prompt_at(page.get_by_role("link", name="Ask ChatGPT about Fixture podcast", exact=True))
+    assert 'Podcast: "Fixture podcast"' in podcast_prompt and 'Creator: "Fixture producer"' in podcast_prompt
+    episode_prompt = prompt_at(page.get_by_role("link", name="Ask ChatGPT about Fixture episode", exact=True))
+    assert 'Episode: "Fixture episode"' in episode_prompt and "brief overview of this podcast episode" in episode_prompt
+    assert 'Show notes excerpt: "How the fixture was made."' in episode_prompt
     page.get_by_role("button", name="Subscribe", exact=True).click()
     expect(page.locator(".result-list")).to_have_css("display", "grid")
     page.get_by_role("button", name="Download Fixture episode").click()
@@ -454,6 +466,12 @@ def old_time_radio(browser, base, offline_audio):
     page.get_by_role("button", name=series["title"], exact=True).click()
     expect(page.get_by_role("heading", name="4 recordings", exact=True)).to_be_visible()
     expect(page.get_by_role("link", name="Archive item")).to_have_attribute("href", f"{archive}/details/fixture-otr")
+    show = prompt_at(page.get_by_role("link", name=f"Ask ChatGPT about {series['title']}", exact=True))
+    assert "Summarise this Old Time Radio programme" in show and f"Archive listing: {archive}/details/fixture-otr" in show
+    episode = prompt_at(page.get_by_role("link", name="Ask ChatGPT about Second Broadcast", exact=True))
+    assert 'Programme: "Fixture Radio Theatre"' in episode and 'Episode: "Second Broadcast"' in episode
+    assert 'Episode number: 2' in episode and 'Air date from catalogue: "1953-08-21"' in episode
+    assert "short synopsis of this specific episode" in episode
 
     search_in_item = page.get_by_role("searchbox", name="Search within this item")
     search_in_item.fill("First")
@@ -531,6 +549,7 @@ def signals_timeline(browser, base, root):
     ]]></description></item></channel></rss>"""
     south = """<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>South Wire</title>
     <item><title>Newest dispatch</title><guid>new</guid><pubDate>Wed, 02 Dec 2026 12:00:00 GMT</pubDate>
+    <link>https://signals.example/newest?X-Amz-Signature=fixture-only</link>
     <media:group><media:content medium="image" url="https://signals.example/cover.png"/></media:group>
     <description><![CDATA[<p>Cover artwork supplied separately.</p><img src="inline.png" alt="Inline artwork">]]></description></item>
     <item><title>Duplicate of the older story</title><guid>duplicate</guid><pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate>
@@ -566,6 +585,8 @@ def signals_timeline(browser, base, root):
     expect(stories).to_have_text(["Newest dispatch"])
     page.get_by_role("button", name="Clear search").click()
     expect(stories).to_have_count(3)
+    signed = prompt_at(page.get_by_role("link", name="Ask ChatGPT about Newest dispatch", exact=True))
+    assert "Article URL:" not in signed and "fixture-only" not in signed
 
     ask = page.get_by_role("link", name="Ask ChatGPT about Older illustrated story", exact=True)
     chat_url = ask.get_attribute("href")
@@ -578,7 +599,8 @@ def signals_timeline(browser, base, root):
     assert 'RSS excerpt: "Before the illustration. Route caption. After the illustration."' in prompt
     assert "base your summary on the RSS excerpt" in prompt
     assert "window.untrustedFeedRan" not in prompt and "<img" not in prompt
-    expect(page.get_by_role("link", name="Ask ChatGPT about Undated dispatch", exact=True)).to_have_count(0)
+    undated = prompt_at(page.get_by_role("link", name="Ask ChatGPT about Undated dispatch", exact=True))
+    assert 'RSS excerpt: "Undated story."' in undated and "Article URL:" not in undated
 
     page.locator(".result-main").filter(has_text="Older illustrated story").click()
     expect(page.get_by_role("heading", name="Older illustrated story")).to_be_focused()
@@ -637,6 +659,8 @@ def signals_timeline(browser, base, root):
     picker.locator(".feature-option").filter(has_text="South Wire").click()
     expect(page.locator(".hero h2")).to_have_text("South Wire")
     expect(page.locator(".hero").get_by_role("button", name="Open feed", exact=True)).to_be_visible()
+    feed_prompt = prompt_at(page.locator(".hero").get_by_role("link", name="Ask ChatGPT about South Wire", exact=True))
+    assert 'Feed: "South Wire"' in feed_prompt and 'Feed host: "signals.example"' in feed_prompt
     page.get_by_role("button", name="Following", exact=True).click()
     page.locator(".result-main").filter(has_text="North Wire").click()
     page.get_by_role("button", name="Unfollow", exact=True).click()
@@ -977,9 +1001,13 @@ def chip_game_search(browser, base):
     page.wait_for_function("document.querySelector('audio').currentTime > 0")
     page.get_by_role("button", name="Add Port Dawn to favorites", exact=True).click()
     track = page.locator(".chip-result").filter(has=page.get_by_role("button", name="Pause Port Dawn", exact=True))
+    prompt = prompt_at(track.get_by_role("link", name="Ask ChatGPT about Port Dawn", exact=True))
+    assert 'Game: "Starlight Harbor (Arcade, 1993)"' in prompt and "Recommend three similar tracks" in prompt
     game_title = track.get_by_role("button", name="Starlight Harbor (Arcade, 1993)", exact=True)
     game_title.click()
     expect(page.get_by_role("heading", name="Starlight Harbor (Arcade, 1993)", exact=True)).to_be_visible()
+    game_prompt = prompt_at(page.get_by_role("link", name="Ask ChatGPT about Starlight Harbor (Arcade, 1993)", exact=True))
+    assert 'Game soundtrack: "Starlight Harbor (Arcade, 1993)"' in game_prompt
     expect(page.locator("#play-pause")).to_have_accessible_name("Pause")
     expect(page.locator(".chip-result")).to_have_count(25)
     page.get_by_role("button", name="Load more", exact=True).click()
@@ -1181,6 +1209,55 @@ def copy_links(browser, base):
     page.evaluate("navigator.clipboard.writeText('')")
     page.get_by_role("button", name="Copy link to current audio").click()
     assert urlsplit(page.evaluate("navigator.clipboard.readText()")) == copied
+    context.close()
+
+
+def chat_conversation(browser, base):
+    address = "https://chatgpt.com/c/11111111-2222-4333-8444-555555555555"
+    context = browser.new_context(permissions=["clipboard-read", "clipboard-write"])
+    context.route("https://chatgpt.com/**", lambda route: route.fulfill(body="ChatGPT handoff", content_type="text/html"))
+    page = context.new_page()
+    page.goto(base + "#settings", wait_until="domcontentloaded")
+    field = page.get_by_role("textbox", name="ChatGPT conversation URL")
+    save = page.get_by_role("button", name="Save conversation")
+    field.fill("https://chatgpt.com/share/public-snapshot")
+    save.click()
+    assert not field.evaluate("field => field.validity.valid")
+    field.fill(address + "?q=unrelated#section")
+    save.click()
+    expect(field).to_have_value(address)
+    page.reload(wait_until="domcontentloaded")
+    expect(field).to_have_value(address)
+    page.get_by_role("link", name="Stations", exact=True).click()
+    ask = page.locator(".hero").get_by_role("link", name="Ask ChatGPT about Classic Vinyl HD", exact=True)
+    expect(ask).to_have_attribute("href", address)
+    with context.expect_page() as opened:
+        ask.click()
+    chat = opened.value
+    expect(chat.locator("body")).to_have_text("ChatGPT handoff")
+    assert chat.url == address
+    chat.close()
+    expect(page.get_by_text("Prompt copied. Paste it into your ChatGPT conversation.")).to_be_visible()
+    assert 'Station: "Classic Vinyl HD"' in page.evaluate("navigator.clipboard.readText()")
+
+    page.evaluate("""() => {
+        navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
+    }""")
+    ask.click()
+    dialog = page.get_by_role("dialog", name="Copy prompt for ChatGPT")
+    expect(dialog.get_by_role("textbox", name="Prompt to copy")).to_have_value(re.compile('Station: "Classic Vinyl HD"'))
+    assert len(context.pages) == 1
+    with context.expect_page() as opened:
+        dialog.get_by_role("link", name="Open conversation").click()
+    expect(opened.value.locator("body")).to_have_text("ChatGPT handoff")
+    assert opened.value.url == address
+    opened.value.close()
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    page.get_by_role("link", name="Settings", exact=True).click()
+    field.fill("")
+    save.click()
+    page.get_by_role("link", name="Stations", exact=True).click()
+    assert 'Station: "Classic Vinyl HD"' in prompt_at(ask)
     context.close()
 
 
@@ -1431,14 +1508,15 @@ def playback_history(browser, base):
     podcast = "https://fixture.example/history.xml"
     root_station = "https://icecast.walmradio.com:8443"
     feed = "<rss version='2.0'><channel><title>History Podcast</title>" + "".join(
-        f"<item><title>{title}</title><guid>{index}</guid><enclosure url='https://fixture.example/history-{index}.wav' type='audio/wav'/></item>"
+        f"<item><title>{title}</title><guid>{index}</guid><description>Notes for {title}.</description>"
+        f"<enclosure url='https://fixture.example/history-{index}.wav?token=fixture-only' type='audio/wav'/></item>"
         for index, title in enumerate(("Episode One", "Episode Two", "Broken episode"))
     ) + "</channel></rss>"
     page.route(podcast, lambda route: route.fulfill(headers=cors, content_type="application/rss+xml", body=feed))
     for suffix in ("history-0.wav", "history-1.wav"):
-        page.route(f"https://fixture.example/{suffix}", lambda route:
+        page.route(f"https://fixture.example/{suffix}?*", lambda route:
             route.fulfill(headers=cors, body=audio_fixture(), content_type="audio/wav"))
-    page.route("https://fixture.example/history-2.wav", lambda route: route.fulfill(status=404, headers=cors))
+    page.route("https://fixture.example/history-2.wav?*", lambda route: route.fulfill(status=404, headers=cors))
     page.route(f"{root_station}/classic", lambda route: route.fulfill(body=audio_fixture(), content_type="audio/wav"))
     radio_title = ["Song One"]
     page.route(f"{root_station}/status-json.xsl", lambda route: route.fulfill(headers=cors, json={"icestats": {"source": [
@@ -1464,6 +1542,8 @@ def playback_history(browser, base):
     history.click()
     rows = page.locator(".result-list .result-title")
     expect(rows).to_have_text(["Episode Two", "Episode One", "Legacy station"])
+    episode_prompt = prompt_at(page.get_by_role("link", name="Ask ChatGPT about Episode Two", exact=True))
+    assert 'Show notes excerpt: "Notes for Episode Two."' in episode_prompt and "fixture-only" not in episode_prompt
     assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
     page.locator(".result-main").filter(has_text="Episode One").click()
     page.wait_for_function("trackNotices.length === 3 && Number.isFinite(document.querySelector('audio').duration)")
@@ -1479,8 +1559,13 @@ def playback_history(browser, base):
     page.wait_for_function("trackNotices.at(-1)?.title === 'Song Two'")
     assert page.evaluate("trackNotices.map(({title}) => title)") == ["Episode One", "Episode Two", "Episode One", "Episode One", "Song One", "Song Two"]
     assert "Fixture Artist" in page.evaluate("trackNotices.at(-1).body")
+    now_playing = prompt_at(page.get_by_role("link", name="Ask ChatGPT about current audio", exact=True))
+    assert 'Song: "Song Two"' in now_playing and 'Artist: "Fixture Artist"' in now_playing
+    assert "Recommend three similar tracks" in now_playing
     history.click()
     expect(rows).to_have_text(["Song Two", "Song One", "Episode One", "Episode One", "Episode Two", "Episode One", "Legacy station"])
+    previous = prompt_at(page.get_by_role("link", name="Ask ChatGPT about Song One", exact=True))
+    assert 'Song: "Song One"' in previous and 'Artist: "Fixture Artist"' in previous
     page.get_by_role("button", name="Clear history", exact=True).click()
     page.get_by_role("dialog", name="Clear playback history?").get_by_role("button", name="Clear history", exact=True).click()
     expect(page.get_by_text("Tracks and episodes you play will appear here.")).to_be_visible()
@@ -1675,6 +1760,7 @@ def main():
                 featured_catalogue_search(browser, base)
                 if args.engine == "chromium":
                     copy_links(browser, base)
+                    chat_conversation(browser, base)
                     settings_updates(browser, root)
                     desktop_notifications(browser, base)
                     playback_history(browser, base)
@@ -1685,6 +1771,7 @@ def main():
             print(f"{args.engine}: Chipplayer browsing, artwork, favorites, playback, offline MP3 downloads and WAV conversion passed")
             if args.engine == "chromium":
                 print("chromium: station and player clipboard checks passed")
+                print("chromium: ChatGPT conversation preference, clipboard handoff and fallback passed")
                 print("chromium: settings preferences, offline catalogue, and independent library and app updates passed")
                 print("chromium: native notification opt-in and desktop install control checks passed")
                 print("chromium: track-change notifications, live radio metadata and playback history checks passed")

@@ -1,4 +1,4 @@
-import {resultPageSize} from "./sources.js?v=9";
+import {resultPageSize} from "./sources.js?v=10";
 
 export const chipPlayerSource = "https://chiptune.app/";
 const musicHosts = new Set(["chiptune.app", "gifx.co", "api.modarchive.org", "modland.com"]);

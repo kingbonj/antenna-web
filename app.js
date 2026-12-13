@@ -3,14 +3,15 @@ import {bannerArtwork, cacheUncontrolledArtwork} from "./artwork.js?v=1";
 import {historyLimit, playbackHistory} from "./history.mjs?v=1";
 import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres, hasStationGenre,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
-  searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=9";
-import {Player, formatTime} from "./player.js?v=24";
+  searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=10";
+import {Player, formatTime} from "./player.js?v=25";
+import {chatGptHome, chatConversationUrl, chatExcerpt, chatPrompt} from "./chat-prompts.js?v=1";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
   fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder} from "./offline.js?v=3";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
 import {notificationPermission, requestNotifications, sendNotification} from "./notifications.js?v=2";
 import {chipPlayerSource, chipFeatured, searchChips, matchesChip, chipGame, gameForChip, loadChipGame,
-  restoreChipTrack, decodeChip, convertChipWav} from "./chiptunes.js?v=9";
+  restoreChipTrack, decodeChip, convertChipWav} from "./chiptunes.js?v=10";
 
 const node = (id) => document.getElementById(id);
 const main = node("content");
@@ -54,6 +55,7 @@ const library = {
     signalDays:signalDays(stored.settings?.signalDays)},
 };
 const notificationKey = "antenna-desktop-notifications";
+const chatConversationKey = "antenna-chatgpt-conversation";
 
 function notificationsEnabled() {
   try { return localStorage.getItem(notificationKey) === "on"; }
@@ -142,7 +144,9 @@ function changePlaybackHistory(update) {
 }
 
 function recordPlayback(track, song, firstStationEntry) {
+  if (song) node("ask-track").href = chatDestination(promptFor(track, {song}));
   const {text, images, body, ...record} = track;
+  if (track.kind === "episode" && !track.otr && text) record.chatExcerpt = chatExcerpt(text);
   const id = firstStationEntry || crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
   const entry = {id, track:record, song, playedAt:Date.now()};
   changePlaybackHistory((history) => {
@@ -184,6 +188,10 @@ function applyTheme() {
 }
 
 function updateNowPlaying(track, playing, requestedChip) {
+  const ask = node("ask-track");
+  ask.hidden = !track;
+  if (track) ask.href = chatDestination(promptFor(track, {song:player.currentSong}));
+  else ask.removeAttribute("href");
   main.querySelectorAll("[data-track]").forEach((row) => {
     const active = row.dataset.track === track?.id && playing;
     const loading = row.dataset.track === requestedChip?.id;
@@ -215,6 +223,11 @@ const player = new Player({
     library.settings.volume = volume;
     save();
   },
+});
+node("ask-track").addEventListener("click", (event) => {
+  const track = player.track;
+  if (!track) return;
+  openChatPrompt(event, promptFor(track, {song:player.currentSong, duration:player.audio.duration}));
 });
 
 function sameFavorite(item, track) {
@@ -664,7 +677,7 @@ function featureCollection(section, items, {label, empty, defaultItem, remember 
   const coverUrl = item === defaultItem && defaultItem?.kind === "radio" ? "" : httpsUrl(item.image);
   const artUrl = route === "signals" && item.kind === "article" && coverUrl ? coverUrl : art;
   const banner = featuredBanner(label, item.title, subtitle?.(item) || item.detail || item.publisher || item.topic,
-    artUrl, [...actions, change], className, key, art);
+    artUrl, [...actions, askChatGPT(item), change], className, key, art);
   if (coverUrl && artUrl !== coverUrl) {
     const cover = image(coverUrl, art, "hero-cover");
     cover.referrerPolicy = "no-referrer";
@@ -700,6 +713,7 @@ function stationCard(station, queue, useArtwork = false) {
     () => toggleFavorite(station), {pressed:isFavorite(station)}));
   const copyControl = copyAction(station);
   if (copyControl) controls.append(copyControl);
+  controls.append(askChatGPT(station));
   card.append(area, controls);
   return card;
 }
@@ -967,7 +981,7 @@ function historyPage() {
     const info = [song?.artist, song ? track.title : track.detail, category,
       playedAt != null && Number.isFinite(date.valueOf()) ? clock.format(date) : null].filter(Boolean).join(" · ");
     const row = resultRow({...track, id, title:song?.title || track.title}, info, () => player.select(track),
-      [copyAction(track)], track.art || asset("general_headphones"));
+      [copyAction(track), askChatGPT(track, {song:song || null})], track.art || asset("general_headphones"));
     if (song) row.firstElementChild.setAttribute("aria-description", `Tunes to ${track.title}.`);
     return row;
   }), query.trim() ? "No plays match this search." : "Tracks and episodes you play will appear here."));
@@ -981,6 +995,7 @@ function feedRow(source) {
   return resultRow(source, info, () => openFeed(source), [
     action(followed ? "star" : "plus", followed ? `Unfollow ${source.title}` : `Follow ${source.title}`, () => toggleFollow(source), {pressed:followed}),
     copyAction(source),
+    askChatGPT(source),
   ], asset(source.kind === "podcast" ? "general_headphones" : "general_signal"));
 }
 
@@ -994,7 +1009,8 @@ function isChipWav(item) {
 
 function episodeActions(item) {
   const share = copyAction(item);
-  if (!item.url) return [share];
+  const ask = askChatGPT(item);
+  if (!item.url) return [share, ask];
   const saved = isDownloaded(item);
   const downloadControl = action(saved ? "remove" : "download",
     downloading.has(item.id) ? `${saved ? "Converting" : "Downloading"} ${item.title}` :
@@ -1002,14 +1018,14 @@ function episodeActions(item) {
     () => saved ? removeDownload(item) : download(item));
   downloadControl.dataset.downloadId = item.id;
   downloadControl.setAttribute("aria-disabled", String(clearingDownloads || downloading.has(item.id) || removingDownloads.has(item.id)));
-  return [downloadControl, share];
+  return [downloadControl, share, ask];
 }
 
 function episodeRow(item, queue, showSeries = false) {
   const description = [showSeries && item.detail, item.episodeNumber != null && `Episode ${item.episodeNumber}`,
     item.seconds ? formatTime(item.seconds) : displayDate(item.date), isDownloaded(item) && "Downloaded"].filter(Boolean).join(" · ");
   if (item.otr) return playableRow(item, queue, description, [favoriteAction(item), ...episodeActions(item)]);
-  return resultRow(item, description, () => item.url ? player.select(item, queue) : openArticle({...item,kind:"article"}),
+  return resultRow(item, description, () => item.url ? player.select(item, queue) : openArticle(item),
     episodeActions(item), asset("general_headphones"));
 }
 
@@ -1023,6 +1039,56 @@ function externalLink(label, address, iconOnly = false, symbol = "link") {
     link.title = label;
     link.setAttribute("aria-label", label);
   } else link.append(element("span", "", label));
+  return link;
+}
+
+function readChatConversation() {
+  try { return chatConversationUrl(localStorage.getItem(chatConversationKey)); }
+  catch { return ""; }
+}
+
+function promptFor(item, {song, duration} = {}) {
+  const game = item.kind === "chip" ? gameForChip(item)?.title : undefined;
+  return chatPrompt(item, {song, game, duration});
+}
+
+function chatDestination(prompt, conversation = readChatConversation()) {
+  if (conversation) return conversation;
+  const address = new URL(chatGptHome);
+  address.searchParams.set("q", prompt);
+  return address.href;
+}
+
+function showChatPrompt(conversation, prompt) {
+  const text = element("textarea");
+  text.rows = 7;
+  text.value = prompt;
+  text.readOnly = true;
+  text.setAttribute("aria-label", "Prompt to copy");
+  openDialog("Copy prompt for ChatGPT", text, [externalLink("Open conversation", conversation)], () => { text.focus(); text.select(); });
+}
+
+async function openChatPrompt(event, prompt) {
+  const conversation = readChatConversation();
+  event.currentTarget.href = chatDestination(prompt, conversation);
+  if (!conversation) return;
+  event.preventDefault();
+  try {
+    await navigator.clipboard.writeText(prompt);
+  } catch {
+    showChatPrompt(conversation, prompt);
+    return;
+  }
+  if (navigator.userActivation?.isActive === false) showChatPrompt(conversation, prompt);
+  else window.open(conversation, "_blank", "noopener,noreferrer");
+  toast("Prompt copied. Paste it into your ChatGPT conversation.");
+}
+
+function askChatGPT(item, {iconOnly = true, song} = {}) {
+  const prompt = promptFor(item, {song});
+  const link = externalLink(iconOnly ? `Ask ChatGPT about ${song?.title || item.title}` : "Ask ChatGPT", chatDestination(prompt), iconOnly, "sparkles");
+  link.classList.remove("small");
+  link.addEventListener("click", (event) => openChatPrompt(event, prompt));
   return link;
 }
 
@@ -1064,7 +1130,7 @@ function updateChipConversionProgress(percent) {
 }
 
 function chipGameRow(item) {
-  return resultRow(item, item.detail, () => openChipGame(item), [favoriteAction(item, `${item.title} game`), copyAction(item)]);
+  return resultRow(item, item.detail, () => openChipGame(item), [favoriteAction(item, `${item.title} game`), copyAction(item), askChatGPT(item)]);
 }
 
 function linkChipTrackToGame(row, track, game) {
@@ -1101,7 +1167,7 @@ function appendChipTracks(page, tracks, shown, {showDownloads = false, inGame = 
     page.append(heading("Play on chiptune.app"), listOf(other.map((item) => {
       const game = !inGame && gameForChip(item);
       return linkChipTrackToGame(resultRow(item, game ? item.detail.split(" · ").at(-1) : item.detail,
-        item.link, [favoriteAction(item), copyAction(item)]), item, game);
+        item.link, [favoriteAction(item), copyAction(item), askChatGPT(item)]), item, game);
     })));
   }
 }
@@ -1111,7 +1177,7 @@ function chipGamePage() {
   const {source, tracks, folders, complete, filter, parent} = detail;
   const downloads = library.downloads.filter((item) => gameForChip(item)?.id === source.id);
   const actions = document.createDocumentFragment();
-  actions.append(favoriteAction(source, `${source.title} game`), copyAction(source));
+  actions.append(favoriteAction(source, `${source.title} game`), copyAction(source), askChatGPT(source));
   if (tracks && !complete) actions.append(externalLink(`Open ${source.title} on chiptune.app`, source.link, true));
   page.append(button(parent ? "Back to game" : chipSection === "favorites" ? "Back to favorites" : "Back to Chipplayer", back,
     {symbol:"back", className:"button small otr-back"}), header(source.title, actions, source.detail, source));
@@ -1193,8 +1259,10 @@ function otrPage() {
   if (detail) {
     const {source, recordings, error, filter} = detail;
     const entries = recordings?.items.filter((item) => matches(item, filter)) || [];
+    const controls = document.createDocumentFragment();
+    controls.append(externalLink("Archive item", source.url), askChatGPT({...source, title:recordings?.title || source.title}));
     page.append(button("Back to Old Time Radio", back, {symbol:"back",className:"button small otr-back"}),
-      header(recordings?.title || source.title, externalLink("Archive item", source.url), source.detail, source));
+      header(recordings?.title || source.title, controls, source.detail, source));
     if (error) {
       page.append(blank(navigator.onLine ? "This Internet Archive item couldn’t load." : "Connect to the internet to load recordings.",
         button("Try again", () => openOtr(source))));
@@ -1231,7 +1299,7 @@ function otrPage() {
     appendLoadMore(page, entries.length);
     return page;
   }
-  const seriesRow = (item) => resultRow(item, item.detail, () => openOtr(item), [favoriteAction(item), copyAction(item)], item.art);
+  const seriesRow = (item) => resultRow(item, item.detail, () => openOtr(item), [favoriteAction(item), copyAction(item), askChatGPT(item)], item.art);
   if (otrSection === "favorites") {
     const favorites = library.favorites.filter((item) => item.kind === "otr" || item.otr);
     const entries = favorites.filter((item) => matches({...item, topic:item.detail}, query));
@@ -1453,31 +1521,12 @@ function signalsPage() {
   return page;
 }
 
-function articleChatLink(item, iconOnly = false) {
-  const articleUrl = safeUrl(item.link);
-  if (!articleUrl) return null;
-  const title = item.title.replace(/\s+/g, " ").trim().slice(0, 240);
-  const feedText = (item.text || "").trim().replace(/\s+/g, " ");
-  const excerpt = feedText.match(/^.{1,320}/u)?.[0] || "";
-  const chat = new URL("https://chatgpt.com/");
-  chat.searchParams.set("q", [
-    "Read the linked article and briefly summarise its main points. Explain why they matter and flag any gaps in the evidence. Give a short, reasoned opinion clearly labelled as your assessment.",
-    "Suggest two or three credible sources for further reading on the topic, with direct links and a short note on each. If you can’t access the article, say so and base your summary on the RSS excerpt when available. Flag what the excerpt leaves unclear and avoid guessing what the full article says.",
-    `Article title: ${JSON.stringify(title)}`,
-    `Article URL: ${articleUrl}`,
-    excerpt && `RSS excerpt: ${JSON.stringify(excerpt.length < feedText.length ? `${excerpt.trimEnd()}…` : excerpt)}`,
-  ].filter(Boolean).join("\n\n"));
-  const link = externalLink(iconOnly ? `Ask ChatGPT about ${item.title}` : "Ask ChatGPT", chat.href, iconOnly, "sparkles");
-  link.classList.remove("small");
-  return link;
-}
-
 function articleRow(item, showPreview = false) {
   const saved = library.saved.some((entry) => entry.id === item.id);
   const row = resultRow(item, [item.publisher, displayDate(item.date)].filter(Boolean).join(" · "), () => openArticle(item), [
     action("bookmark", saved ? "Remove saved article" : "Save article", () => toggleSaved(item), {pressed:saved}),
     copyAction(item),
-    articleChatLink(item, true),
+    askChatGPT(item),
   ], httpsUrl(item.image) ? asset("general_signal") : null);
   const mainAction = row.firstElementChild;
   mainAction.dataset.articleId = item.id;
@@ -1538,8 +1587,7 @@ function detailPage() {
     actions.append(button(saved ? "Remove saved copy" : "Save offline", () => toggleSaved(article), {symbol:"bookmark"}));
     const address = itemLink(article);
     if (address) actions.append(button("Copy link", () => copyLink(address), {symbol:"copy"}));
-    const chat = route === "signals" && articleChatLink(article);
-    if (chat) actions.append(chat);
+    actions.append(askChatGPT(article, {iconOnly:false}));
     if (article.link) {
       const link = element("a","button outlined");
       link.href = article.link;
@@ -1556,7 +1604,8 @@ function detailPage() {
   const followed = knownFeed(source);
   const followLabel = source.kind === "podcast" ? (followed ? "Unsubscribe" : "Subscribe") : (followed ? "Unfollow" : "Follow");
   const controls = document.createDocumentFragment();
-  controls.append(button(followLabel, () => toggleFollow(source), {symbol:followed ? "star" : "plus"}), copyAction(source));
+  controls.append(button(followLabel, () => toggleFollow(source), {symbol:followed ? "star" : "plus"}), copyAction(source),
+    askChatGPT({...source, title:feed?.title || source.title, site:feed?.site || source.site}));
   page.append(header(feed?.title || source.title, controls,
     source.detail || source.topic || new URL(source.url).hostname, source));
   if (loading) page.append(blank("Loading the publisher feed…"));
@@ -1815,6 +1864,7 @@ async function download(item) {
         if (revision !== downloadRevision()) return false;
         await saveEpisode(item, audio);
         const record = {...item, text:"", size:audio.size};
+        if (item.kind === "episode" && !item.otr && item.text) record.chatExcerpt = chatExcerpt(item.text);
         if (chip) Object.assign(record, {format:"mp3", limited});
         const next = [record, ...currentDownloads(library.downloads).filter(({id}) => id !== item.id)];
         try { storeDownloads(next); }
@@ -2154,6 +2204,39 @@ function downloadsSettings() {
   return section;
 }
 
+function chatSettings() {
+  const section = settingsSection("ChatGPT");
+  const form = element("form", "settings-choices chat-settings");
+  const address = element("input");
+  address.type = "url";
+  address.value = readChatConversation();
+  address.setAttribute("aria-describedby", "chat-settings-description");
+  const description = element("p", "settings-description", "Use the address of an existing ChatGPT conversation to keep Antenna prompts in one place. Antenna opens the chat and copies the prompt for you to paste and send. Clear the address to use new chats.");
+  description.id = "chat-settings-description";
+  const saveAddress = element("button", "button small outlined", "Save conversation");
+  saveAddress.type = "submit";
+  address.addEventListener("input", () => address.setCustomValidity(""));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const conversation = chatConversationUrl(address.value);
+    if (address.value.trim() && !conversation) {
+      address.setCustomValidity("Enter an address from an existing chat on chatgpt.com.");
+      address.reportValidity();
+      return;
+    }
+    try {
+      if (conversation) localStorage.setItem(chatConversationKey, conversation);
+      else localStorage.removeItem(chatConversationKey);
+      address.value = conversation;
+      if (player.track) updateNowPlaying(player.track, player.playing, player.pendingChip?.track);
+      toast(conversation ? "ChatGPT conversation saved on this device." : "Ask ChatGPT will open a new chat.");
+    } catch { toast("Couldn’t save the ChatGPT preference."); }
+  });
+  form.append(labeledField("ChatGPT conversation URL", address), saveAddress);
+  section.append(form, description);
+  return section;
+}
+
 function settingsPage() {
   const page = element("div", "settings-page");
   const heading = element("header", "page-head");
@@ -2230,7 +2313,7 @@ function settingsPage() {
     externalLink("Credits", `${project}/blob/main/NOTICE.md`));
   about.append(identity, element("p", "settings-description", "An installable app for live radio, podcasts, Old Time Radio, chiptunes and RSS, ported from Antenna for Android."), links);
   page.append(heading, featuredBanner("", "Antenna", "Appearance, downloads and updates", asset("radio"), [], "settings-hero", "settings:banner"),
-    appearance, updates, downloadsSettings(), notificationsSettings(), feeds, about);
+    appearance, updates, downloadsSettings(), notificationsSettings(), chatSettings(), feeds, about);
   return page;
 }
 

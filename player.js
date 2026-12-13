@@ -1,6 +1,6 @@
 import {icon} from "./ui.js?v=9";
-import {stationStreams, stationWebsite} from "./sources.js?v=9";
-import {decodeChip} from "./chiptunes.js?v=9";
+import {stationStreams, stationWebsite} from "./sources.js?v=10";
+import {decodeChip} from "./chiptunes.js?v=10";
 import {offlineEpisode} from "./offline.js?v=3";
 import {radioSongReader} from "./radio-metadata.js?v=1";
 

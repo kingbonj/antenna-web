@@ -213,7 +213,8 @@ export async function loadOtr(record, signal) {
     const name = String(file.title || fileName).trim() || title;
     const url = `${archive}/download/${id}/${parts.map(encodeURIComponent).join("/")}`;
     return {aired, track, item:{id:url, kind:"episode", title:name.slice(0, 220), url, detail:title, otr:true,
-      episodeNumber, art:record.art, tags:fileName, seconds:fileDuration(file.length)}};
+      episodeNumber, aired:aired ? String(aired).replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3") : "",
+      programmeLink:record.url, art:record.art, tags:fileName, seconds:fileDuration(file.length)}};
   });
   const useArchiveTracks = orderedTracks && !entries.some(({item}) => item.episodeNumber != null);
   const unnumbered = Number.MAX_SAFE_INTEGER;
