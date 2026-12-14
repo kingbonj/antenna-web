@@ -1291,7 +1291,8 @@ def chip_wav_conversion(browser, base, offline_audio):
     page.reload(wait_until="domcontentloaded")
     downloads.click()
     page.get_by_role("button", name="Play Legacy tune", exact=True).click()
-    expect(page.locator("#audio")).to_have_attribute("src", re.compile(r"/downloaded/"))
+    # Saved previews are loaded as a stable blob while a full download may replace the cached MP3.
+    expect(page.locator("#audio")).to_have_attribute("src", re.compile(r"^blob:"))
     if offline_audio:
         page.wait_for_function("document.querySelector('audio').currentTime > 0")
         assert 2 <= page.locator("#audio").evaluate("audio => audio.duration") < 2.1
