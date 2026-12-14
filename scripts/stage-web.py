@@ -2,6 +2,7 @@
 
 import argparse
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
 
@@ -14,9 +15,13 @@ def stage(root, check):
         content = path.read_text().replace("./vendor/", "../../vendor/")
         if path.suffix == ".css":
             content = content.replace("./assets/", "../../assets/")
-        data = content.encode()
-        assets[path.name] = data
-        digest.update(path.name.encode() + b"\0" + data)
+        assets[path.name] = content.encode()
+    stations = json.loads((root / "data/stations.json").read_text())
+    suggestions = [station for station in stations if station.get("suggested")]
+    assets["suggested-radio.js"] = ("export const suggestedRadio = " +
+        json.dumps(suggestions, ensure_ascii=False, indent=2) + ";\n").encode()
+    for name, data in assets.items():
+        digest.update(name.encode() + b"\0" + data)
     release = f"releases/{digest.hexdigest()[:16]}"
 
     def write(path, contents):

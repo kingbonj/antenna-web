@@ -1982,6 +1982,52 @@ def rainwave_metadata(browser, base):
     page.close()
 
 
+def suggested_radio(browser, base, playback=False):
+    context = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    page = context.new_page()
+    stream = "https://stream.nightride.fm/nightride.mp3"
+    if playback:
+        page.route(stream, lambda route: route.fulfill(body=audio_fixture(), content_type="audio/wav"))
+        page.route("https://stream.nightride.fm/status-json.xsl", lambda route: route.fulfill(
+            headers={"Access-Control-Allow-Origin": "*"}, json={"icestats": {"source": {
+                "listenurl": "http://lissen.to:8000/nightride.mp3", "title": "An official station’s track",
+            }}}
+        ))
+    page.goto(base + "#stations", wait_until="domcontentloaded")
+    suggested = page.get_by_role("region", name="Suggested stations", exact=True)
+    rainwave = suggested.get_by_role("region", name="Rainwave", exact=True)
+    nightride = suggested.get_by_role("region", name="Nightride FM", exact=True)
+    expect(rainwave.locator(".card-copy strong")).to_have_text([
+        "Rainwave Game", "Rainwave OC ReMix", "Rainwave Covers", "Rainwave Chiptunes", "Rainwave All", "Rainwave Chill",
+    ])
+    expect(nightride.locator(".card-copy strong")).to_have_text([
+        "Nightride FM", "Chillsynth FM", "Datawave FM", "Spacesynth FM", "Darksynth", "Horrorsynth", "EBSM",
+    ])
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    if playback:
+        nightride.get_by_role("button", name=re.compile("^Play Nightride FM")).tap()
+        expect(page.locator("#audio")).to_have_attribute("src", stream)
+        expect(page.locator("#track-detail")).to_have_text("An official station’s track")
+
+    page.wait_for_function("navigator.serviceWorker.controller !== null")
+    page.evaluate("""async () => {
+        const {storeCatalogue} = await import('./updates.js?v=3');
+        await storeCatalogue({
+            stations:[{name:'Previous station catalogue',url:'https://fixture.example/radio.mp3'}],
+            podcasts:[{title:'Previous podcast',url:'https://fixture.example/podcast.xml'}],
+            feeds:[{title:'Previous feed',url:'https://fixture.example/feed.xml'}],
+        });
+    }""")
+    context.set_offline(True)
+    page.reload(wait_until="domcontentloaded")
+    expect(rainwave.locator(".card")).to_have_count(6)
+    expect(nightride.locator(".card")).to_have_count(7)
+    page.get_by_role("searchbox").fill("Nightride")
+    expect(page.get_by_role("button", name=re.compile("^Play Chillsynth FM"))).to_be_visible()
+    expect(page.get_by_role("button", name=re.compile("^Play EBSM"))).to_be_visible()
+    context.close()
+
+
 def library_backup(browser, base):
     original = browser.new_context(accept_downloads=True)
     page = original.new_page()
@@ -2249,11 +2295,13 @@ def main():
                     programme_startup(browser, base)
                     library_and_offline_reader(browser, base)
                     library_backup(browser, base)
+                    suggested_radio(browser, base)
                     chip_wav_conversion(browser, base, offline_audio)
                     browser.close()
-                    print(f"{args.engine}: app shell, responsive layout, library migration, backup, offline recovery and WAV conversion passed")
+                    print(f"{args.engine}: app shell, responsive layout, suggested radio, library migration, backup, offline recovery and WAV conversion passed")
                     return
                 radio_discovery(browser, base)
+                suggested_radio(browser, base, args.engine == "chromium")
                 stream_recovery(browser, base)
                 old_time_radio(browser, base, offline_audio)
                 signals_timeline(browser, base, root)

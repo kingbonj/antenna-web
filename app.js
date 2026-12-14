@@ -9,6 +9,7 @@ import {chatConversationUrl, chatExcerpt, chatPrompt} from "./chat-prompts.js?v=
 import {tabReordering} from "./navigation.js?v=2";
 import {legacyLibrary, readLibrary, updateLibrary, watchLibrary, recentFeeds, storeRecentFeed} from "./library.js?v=1";
 import {backupSizeLimit, createBackup, readBackup, restoreBackup} from "./backup.js?v=1";
+import {suggestedRadio} from "./suggested-radio.js?v=1";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork, hasEpisode, protectDownloads,
   fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder, pendingDownload, stageDownload} from "./offline.js?v=4";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=3";
@@ -96,6 +97,16 @@ let resultLimit = resultPageSize;
 let timelineController;
 let stations = [];
 let catalogueStations = [];
+const suggestedGroups = new Map();
+for (const record of suggestedRadio) {
+  const station = normalizeStation(record);
+  if (!station) continue;
+  station.suggestedArtwork = bannerArtwork.find(({id}) => id === record.suggestedArtwork)?.preview;
+  if (!suggestedGroups.has(record.suggested)) suggestedGroups.set(record.suggested, []);
+  suggestedGroups.get(record.suggested).push(station);
+}
+const suggestedStations = [...suggestedGroups.values()].flat();
+const suggestedUrls = new Set(suggestedStations.map(({url}) => url));
 let directory = [];
 let featuredPodcasts = [];
 let installedHash;
@@ -303,13 +314,14 @@ function validateCatalogue(snapshot) {
 }
 
 function syncStations() {
-  const bundledUrls = new Set(catalogueStations.map(({url}) => url));
-  stations = [...library.customStations.filter(({url}) => !bundledUrls.has(url)), ...catalogueStations];
+  const bundled = [...catalogueStations.filter(({url}) => !suggestedUrls.has(url)), ...suggestedStations];
+  const bundledUrls = new Set(bundled.map(({url}) => url));
+  catalogueStationCount = bundled.length;
+  stations = [...library.customStations.filter(({url}) => !bundledUrls.has(url)), ...bundled];
 }
 
 function applyCatalogue(records) {
   catalogueStations = records.stations;
-  catalogueStationCount = catalogueStations.length;
   syncStations();
   featuredPodcasts = records.podcasts;
   directory = records.feeds;
@@ -749,7 +761,7 @@ function stationCard(station, queue, useArtwork = false) {
   area.addEventListener("click", () => player.select(station, queue));
   const artwork = element("div", "card-art");
   const displayed = useArtwork ? "" : station.image;
-  const picture = image(displayed, station.art || asset("radio"), displayed ? "external-art" : "");
+  const picture = image(displayed || station.suggestedArtwork, station.art || asset("radio"), displayed ? "external-art" : "");
   picture.loading = "lazy";
   artwork.append(picture);
   const glyph = element("span", "art-play");
@@ -998,6 +1010,22 @@ function radioPage() {
   shelf.append(heading("Popular stations", button("See all", () => { showAll = true; updateSearch(); }, {symbol:"arrow",className:"button small"})));
   shelf.append(popular.length ? stationGrid(popular, true) : blank("The station directory couldn’t load."));
   page.append(shelf);
+  if (suggestedGroups.size) {
+    const suggested = element("section", "station-suggestions");
+    const title = heading("Suggested stations");
+    title.id = "suggested-stations";
+    suggested.setAttribute("aria-labelledby", title.id);
+    suggested.append(title);
+    for (const [name, entries] of suggestedGroups) {
+      const group = element("section", "shelf suggestion-group");
+      const label = element("h3", "", name);
+      label.id = `suggested-${name.toLowerCase().replaceAll(" ", "-")}`;
+      group.setAttribute("aria-labelledby", label.id);
+      group.append(label, stationGrid(entries, false));
+      suggested.append(group);
+    }
+    page.append(suggested);
+  }
   const recentStations = distinct(library.history.map(({track}) => track).filter((track) => track.kind === "radio"), (track) => track.id).slice(0, 6);
   if (recentStations.length) {
     const recent = element("section","shelf");
@@ -2970,7 +2998,6 @@ async function loadDirectories() {
     if (rows?.length) {
       if (kind === "stations") {
         const incoming = rows.map(normalizeStation).filter(Boolean);
-        catalogueStationCount = incoming.length;
         catalogueStations = incoming;
         syncStations();
         const current = catalogueResults.items[0];
@@ -2994,6 +3021,7 @@ async function loadDirectories() {
 async function boot() {
   try { applyLibrary(await readLibrary()); }
   catch { toast("Couldn’t open browser library storage. Existing local preferences may still be available."); }
+  syncStations();
   applyVolume();
   applyTheme();
   tabOrder.applyOrder();
