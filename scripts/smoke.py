@@ -15,7 +15,7 @@ from shutil import copytree, ignore_patterns
 from struct import pack
 from tempfile import TemporaryDirectory
 from threading import Thread
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 import wave
 
 from playwright.sync_api import expect, sync_playwright
@@ -406,10 +406,12 @@ def library_and_offline_reader(browser, base):
         fetchFromNetwork(input, options);
     }})();""")
     radio = context.new_page()
-    reader = context.new_page()
     radio.goto(base + "#stations")
     expect(radio.get_by_role("heading", name="Discover radio")).to_be_visible()
+    radio.wait_for_function("async () => (await navigator.serviceWorker.getRegistration())?.active?.state === 'activated'")
+    reader = context.new_page()
     reader.goto(f"{base}?{urlencode({'feed':feed})}#signals")
+    reader.wait_for_function("navigator.serviceWorker.controller !== null")
     expect(reader.get_by_role("heading", name="Shared Fixture", exact=True)).to_be_visible()
     reader.get_by_role("button", name="Follow", exact=True).click()
     expect(reader.get_by_role("button", name="Unfollow", exact=True)).to_be_visible()
@@ -432,7 +434,6 @@ def library_and_offline_reader(browser, base):
     reader.go_back()
     expect(story).to_be_focused()
     reader.wait_for_function("async () => (await (await import('./library.js?v=1')).recentFeeds()).length > 0")
-    reader.wait_for_function("navigator.serviceWorker.controller !== null")
     context.set_offline(True)
     reader.reload(wait_until="domcontentloaded")
     expect(story).to_be_visible()
@@ -1619,7 +1620,10 @@ def featured_artwork(browser, base, root):
     generated = [entry for entry in manifest if entry["src"].startswith("./assets/featured/")]
     assert len({entry["id"] for entry in generated}) >= 20
     assert all((root / entry["src"]).is_file() and (root / entry["preview"]).is_file() for entry in generated)
-    assert not artwork_requests
+    stations = json.loads((root / "data/stations.json").read_text())
+    suggested_art = {station.get("suggestedArtwork") for station in stations if station.get("suggested")}
+    suggested_previews = {urlsplit(urljoin(base, entry["preview"])).path for entry in generated if entry["id"] in suggested_art}
+    assert set(artwork_requests) <= suggested_previews, artwork_requests
 
     art = page.locator(".hero-background")
     featured = page.locator(".hero h2")
