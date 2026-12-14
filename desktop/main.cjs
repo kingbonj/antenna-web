@@ -96,7 +96,7 @@ async function importLibrary() {
       if (!await cache.match(path)) await cache.put(path, new Response(${snapshot}, {headers:{'Content-Type':'application/json'}}));
     }
     const {updateLibrary} = await import('./library.js?v=1');
-    await updateLibrary(() => ${data});
+    await updateLibrary(() => (${data}));
   })()`);
   await window.loadURL(address.href);
 }
