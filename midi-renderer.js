@@ -28,7 +28,7 @@ function resetMessage(event) {
     (event.data[3] === 1 || event.data[3] === 3);
 }
 
-function scheduleMidi(data, rate, limit) {
+function scheduleMidi(data, rate) {
   const {header, tracks} = parseMidi(standardMidi(data));
   const fps = header.framesPerSecond === 29 ? 30000 / 1001 : header.framesPerSecond;
   const ticksPerSecond = fps * header.ticksPerFrame;
@@ -36,7 +36,6 @@ function scheduleMidi(data, rate, limit) {
     throw new Error("Unsupported MIDI timing or track layout");
   }
   const tail = Math.ceil(rate * 0.75);
-  const maxFrames = Math.ceil(limit * rate / 1000);
   const scheduled = [];
   let start = 0;
   let hasNotes = false;
@@ -62,7 +61,6 @@ function scheduleMidi(data, rate, limit) {
     for (const entry of events) {
       frame += (entry.tick - tick) * framesPerTick();
       tick = entry.tick;
-      if (frame >= maxFrames) return {events:scheduled, duration:limit};
       const {event} = entry;
       if (event.type === "setTempo") tempo = event.microsecondsPerBeat || tempo;
       else scheduled.push({frame:Math.round(frame), event});
@@ -70,7 +68,6 @@ function scheduleMidi(data, rate, limit) {
     const endFrame = Math.ceil(frame + (endTick - tick) * framesPerTick());
     scheduled.push({frame:endFrame, event:{type:"release"}});
     start = endFrame + tail;
-    if (start >= maxFrames) return {events:scheduled, duration:limit};
   }
   if (!hasNotes) throw new Error("The MIDI file contains no playable notes");
   return {events:scheduled, duration:start * 1000 / rate};
@@ -100,8 +97,8 @@ function sendEvent(core, event) {
   }
 }
 
-export function midiRenderer(core, data, bank, rate, buffer, limit) {
-  const {events, duration} = scheduleMidi(data, rate, limit);
+export function midiRenderer(core, data, bank, rate, buffer) {
+  const {events, duration} = scheduleMidi(data, rate);
   core._tp_init(rate);
   const path = "/TimGM6mb.sf2";
   core.FS.writeFile(path, bank);

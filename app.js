@@ -4,14 +4,14 @@ import {historyLimit, playbackHistory} from "./history.mjs?v=1";
 import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres, hasStationGenre,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=10";
-import {Player, formatTime} from "./player.js?v=25";
+import {Player, formatTime} from "./player.js?v=26";
 import {chatConversationUrl, chatExcerpt, chatPrompt} from "./chat-prompts.js?v=1";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
   fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder} from "./offline.js?v=3";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
 import {notificationPermission, requestNotifications, sendNotification} from "./notifications.js?v=2";
 import {chipPlayerSource, chipFeatured, searchChips, matchesChip, chipGame, gameForChip, loadChipGame,
-  restoreChipTrack, decodeChip, convertChipWav} from "./chiptunes.js?v=10";
+  restoreChipTrack, decodeChip, convertChipWav} from "./chiptunes.js?v=11";
 
 const node = (id) => document.getElementById(id);
 const main = node("content");
@@ -1013,14 +1013,22 @@ function episodeActions(item) {
   const share = copyAction(item);
   const ask = askChatGPT(item);
   if (!item.url) return [share, ask];
-  const saved = isDownloaded(item);
+  const saved = library.downloads.find(({id}) => id === item.id);
   const downloadControl = action(saved ? "remove" : "download",
     downloading.has(item.id) ? `${saved ? "Converting" : "Downloading"} ${item.title}` :
       saved ? `Remove download of ${item.title}` : `Download ${item.title}`,
     () => saved ? removeDownload(item) : download(item));
   downloadControl.dataset.downloadId = item.id;
-  downloadControl.setAttribute("aria-disabled", String(clearingDownloads || downloading.has(item.id) || removingDownloads.has(item.id)));
-  return [downloadControl, share, ask];
+  const busy = clearingDownloads || downloading.has(item.id) || removingDownloads.has(item.id);
+  downloadControl.setAttribute("aria-disabled", String(busy));
+  const replace = item.kind === "chip" && saved?.limited ? action("download", `Download full track for ${item.title}`,
+    () => download(item)) : null;
+  if (replace) {
+    replace.dataset.downloadId = item.id;
+    replace.dataset.downloadAction = "replace";
+    replace.setAttribute("aria-disabled", String(busy));
+  }
+  return [replace, downloadControl, share, ask];
 }
 
 function episodeRow(item, queue, showSeries = false) {
@@ -1165,7 +1173,8 @@ function appendChipTracks(page, tracks, shown, {showDownloads = false, inGame = 
       const download = library.downloads.find((entry) => entry.id === item.id);
       const game = !inGame && gameForChip(item);
       const description = [inGame || game ? item.detail.split(" · ").at(-1) : item.detail,
-        download && (download.limited ? "Downloaded preview" : "Downloaded"),
+        download && (download.limited ? "Saved preview" : "Downloaded"),
+        download?.estimated && "Estimated length",
         showDownloads && download && (isChipWav(download) ? "WAV" : "MP3")].filter(Boolean).join(" · ");
       const row = playableRow(item, playable, description, [favoriteAction(item), ...episodeActions(item),
         externalLink(`Open ${item.title} on chiptune.app`, item.link, true)]);
@@ -1659,6 +1668,7 @@ function render() {
   });
   const focusedControl = document.activeElement?.closest(".filters, .view-switch, #results-more, #timeline-refresh, #history-clear, #chip-convert") && document.activeElement.id;
   const focusedDownload = document.activeElement?.dataset.downloadId;
+  const focusedDownloadAction = document.activeElement?.dataset.downloadAction;
   const focusedFavorite = document.activeElement?.dataset.favoriteId;
   const focusedTab = document.activeElement?.dataset.sectionTab;
   const focusedArticle = document.activeElement?.dataset.articleId;
@@ -1682,8 +1692,9 @@ function render() {
     (node(focusedControl) || main.querySelector('[data-section-tab="downloads"]') || main).focus({preventScroll:true});
   } else if (focusedControl) node(focusedControl)?.focus({preventScroll:true});
   else if (focusedDownload) {
-    const control = [...main.querySelectorAll("[data-download-id]")].find((item) => item.dataset.downloadId === focusedDownload);
-    (control || main).focus({preventScroll:true});
+    const controls = [...main.querySelectorAll("[data-download-id]")].filter((item) => item.dataset.downloadId === focusedDownload);
+    const control = controls.find((item) => item.dataset.downloadAction === focusedDownloadAction);
+    (control || controls[0] || main).focus({preventScroll:true});
   }
   else if (focusedFavorite) {
     const control = [...main.querySelectorAll("[data-favorite-id]")].find((item) => item.dataset.favoriteId === focusedFavorite);
@@ -1860,34 +1871,47 @@ async function download(item) {
   if (!window.caches) { toast("Open Antenna over HTTPS or localhost to save downloads."); return; }
   const chip = item.kind === "chip";
   const label = chip ? "track" : "episode";
+  if (chip && !navigator.onLine) { toast("Connect to the internet to download the track."); return; }
   const revision = downloadRevision();
   downloading.add(item.id);
   render();
   try {
     const saved = await runDownloadWork(async () => {
       library.downloads = currentDownloads(library.downloads);
-      if (revision !== downloadRevision() || isDownloaded(item)) return false;
+      const previous = library.downloads.find(({id}) => id === item.id);
+      if (revision !== downloadRevision() || (previous && !(chip && previous.limited))) return false;
       toast(`Downloading ${label}…`);
-      const {audio, limited} = chip ? await decodeChip(item, null, "mp3") :
+      const {audio, limited, estimated} = chip ? await decodeChip(item, null, "mp3", (percent) => {
+        toast(percent ? `Encoding MP3… ${percent}%` : "Encoding MP3…");
+      }) :
         {audio:await fetchEpisode(item, (percent) => { if (percent != null) toast(`Downloading… ${percent}%`); })};
+      if (limited) throw new Error("This decoder returned a preview");
       return runDownloadWork(async () => {
         if (revision !== downloadRevision()) return false;
+        const original = previous && await offlineEpisode(item.id, {asBlob:true});
         await saveEpisode(item, audio);
         const record = {...item, text:"", size:audio.size};
         if (item.kind === "episode" && !item.otr && item.text) record.chatExcerpt = chatExcerpt(item.text);
-        if (chip) Object.assign(record, {format:"mp3", limited});
+        if (chip) {
+          record.format = "mp3";
+          delete record.limited;
+          if (estimated) record.estimated = true;
+          else delete record.estimated;
+        }
         const next = [record, ...currentDownloads(library.downloads).filter(({id}) => id !== item.id)];
         try { storeDownloads(next); }
         catch (error) {
-          await eraseEpisode(item.id).catch(() => {});
+          if (original?.blob) await saveEpisode(previous, original.blob).catch(() => {});
+          else await eraseEpisode(item.id).catch(() => {});
           throw error;
         }
         library.downloads = next;
+        if (window.antennaDesktop?.downloads && original?.inCache) await eraseCachedEpisode(item.id).catch(() => {});
         return record;
       });
     }, item.id);
     if (saved) {
-      toast(`${saved.limited ? "6-minute preview" : chip ? "Track" : "Episode"} saved for offline listening`);
+      toast(`${chip ? "Track" : "Episode"} saved for offline listening`);
       void notifyDesktop("Download complete", item.title, `download-${item.id}`);
     }
   } catch (error) {

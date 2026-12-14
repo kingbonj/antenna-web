@@ -40,12 +40,20 @@ def module_fixture():
     return bytes(header + pattern + bytes([96] * 32 + [160] * 32))
 
 
-def midi_fixture(percussion=False):
+def midi_fixture(percussion=False, long=False):
     header = b"MThd" + pack(">IHHH", 6, 1, 2, 96)
     tempo = bytes.fromhex("00 ff 51 03 07 a1 20 60 ff 51 03 0f 42 40 00 ff 2f 00")
     status = "99" if percussion else "90"
     melody = bytes.fromhex(f"00 {status} 23 64 60 23 00 00 24 64 60 24 00 00 ff 2f 00")
+    if long:
+        melody = melody[:-4] + bytes.fromhex(f"82 95 40 {status} 30 64 60 30 00 00 ff 2f 00")
     return header + b"".join(b"MTrk" + pack(">I", len(track)) + track for track in (tempo, melody))
+
+
+def sid_fixture():
+    header = bytearray(124)
+    header[:22] = b"PSID" + pack(">HHHHHHHI", 2, len(header), 0x1000, 0x1000, 0x1014, 1, 1, 0)
+    return bytes(header) + bytes.fromhex("a9098d01d4a9008d05d4a9f08d06d4a9118d04d46060")
 
 
 RSS = """<rss version="2.0"><channel><title>Test publisher</title><item>
@@ -993,6 +1001,86 @@ def chip_midi(browser, base, offline_audio):
     page.close()
 
 
+def chip_full_download(browser, base):
+    context = browser.new_context()
+    page = context.new_page()
+    source = "https://chiptune.app/catalog/Fixtures/Long%20MIDI.mid"
+    cors = {"Access-Control-Allow-Origin": "*"}
+    available = False
+
+    def source_response(route):
+        if available:
+            route.fulfill(body=midi_fixture(long=True), content_type="audio/midi", headers=cors)
+        else:
+            route.fulfill(status=503, headers=cors)
+
+    page.route(source, source_response)
+    page.route("https://gifx.co/music/Fixtures/Long%20MIDI.mid", source_response)
+    page.goto(base + "#chipplayer", wait_until="domcontentloaded")
+    page.wait_for_function("navigator.serviceWorker.controller !== null")
+    page.evaluate("""async source => {
+        const id = 'chip:long-fixture';
+        const old = await fetch('./_test_audio.wav');
+        const cache = await caches.open('antenna-web-downloads-v1');
+        await cache.put('./downloaded/' + encodeURIComponent(id), old);
+        const item = {id, url:source, kind:'chip', engine:'midi', title:'Long MIDI', detail:'Fixtures · MID',
+            format:'wav', limited:true, link:'https://chiptune.app/?play=long-fixture'};
+        localStorage.setItem('antenna-offline-library-v1', JSON.stringify({items:[item]}));
+    }""", source)
+    page.reload(wait_until="domcontentloaded")
+    downloads = page.get_by_role("button", name="Downloads", exact=True)
+    downloads.click()
+    replace = page.get_by_role("button", name="Download full track for Long MIDI", exact=True)
+    replace.click()
+    expect(page.locator("#toast")).to_have_text("Couldn’t save this track for offline listening.")
+    expect(page.get_by_text("Saved preview", exact=False)).to_be_visible()
+    expect(replace).to_be_focused()
+    assert page.evaluate("""async () => (await caches.match('./downloaded/chip%3Along-fixture')).headers.get('content-type')""") == "audio/wav"
+
+    available = True
+    replace.click()
+    expect(replace).to_have_count(0, timeout=90000)
+    expect(page.locator("#toast")).to_have_text("Track saved for offline listening")
+    expect(page.get_by_role("button", name="Remove download of Long MIDI", exact=True)).to_be_focused()
+    saved = page.evaluate("JSON.parse(localStorage.getItem('antenna-offline-library-v1')).items[0]")
+    assert saved["format"] == "mp3" and not saved.get("limited")
+
+    context.set_offline(True)
+    page.reload(wait_until="domcontentloaded")
+    downloads.click()
+    page.get_by_role("button", name="Play Long MIDI", exact=True).click()
+    page.wait_for_function("document.querySelector('audio').duration > 370")
+    page.get_by_role("slider", name="Seek").evaluate("input => { input.value = 368; input.dispatchEvent(new Event('input')); }")
+    page.wait_for_function("document.querySelector('audio').currentTime > 368")
+    context.close()
+
+
+def chip_sid_length(browser, base):
+    page = browser.new_page()
+    path = "High Voltage SID Collection/DEMOS/0-9/Fixture.sid"
+    source = "https://chiptune.app/catalog/High%20Voltage%20SID%20Collection/DEMOS/0-9/Fixture.sid"
+    catalogue = "https://hvsc.c64.org/download/C64Music/DOCUMENTS/Songlengths.md5"
+    cors = {"Access-Control-Allow-Origin": "*"}
+    page.route(source, lambda route: route.fulfill(body=sid_fixture(), headers=cors, content_type="application/octet-stream"))
+    page.route("https://chiptune.app/api/hvsc?*", lambda route: route.fulfill(status=404, headers=cors))
+    page.route(catalogue, lambda route: route.fulfill(headers=cors, content_type="text/plain",
+        body="[Database]\r\n; /DEMOS/0-9/Fixture.sid\r\n11111111222222223333333344444444=0:02.500\r\n"))
+    page.goto(base, wait_until="domcontentloaded")
+    decoded = page.evaluate("""async ({url, cataloguePath}) => {
+        const {decodeChip} = await import('./chiptunes.js');
+        const {audio, estimated} = await decodeChip({engine:'sid', url, cataloguePath}, null, 'mp3');
+        const player = new Audio(URL.createObjectURL(audio));
+        await new Promise((resolve, reject) => {
+            player.onloadedmetadata = resolve;
+            player.onerror = reject;
+        });
+        return {duration:player.duration, estimated:Boolean(estimated)};
+    }""", {"url": source, "cataloguePath": path})
+    assert 2.49 < decoded["duration"] < 2.6 and not decoded["estimated"]
+    assert page.evaluate("""async url => Boolean(await caches.match(url, {cacheName:'antenna-web-sid-lengths-v1'}))""", catalogue)
+    page.close()
+
+
 def chip_game_search(browser, base):
     page = browser.new_page()
     cors = {"Access-Control-Allow-Origin": "*"}
@@ -1797,6 +1885,9 @@ def main():
                 result_pagination(browser, base)
                 chipplayer(browser, base, offline_audio)
                 chip_midi(browser, base, offline_audio)
+                if offline_audio:
+                    chip_full_download(browser, base)
+                    chip_sid_length(browser, base)
                 chip_game_search(browser, base)
                 chip_wav_conversion(browser, base, offline_audio)
                 featured_items(browser, base)
@@ -1822,7 +1913,7 @@ def main():
                 print("chromium: native notification opt-in and desktop install control checks passed")
                 print("chromium: track-change notifications, live radio metadata and playback history checks passed")
             if offline_audio:
-                print(f"{args.engine}: offline audio playback passed")
+                print(f"{args.engine}: offline audio playback and full-length Chipplayer preview replacement passed")
         finally:
             server.shutdown()
 

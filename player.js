@@ -1,6 +1,6 @@
 import {icon} from "./ui.js?v=9";
 import {stationStreams, stationWebsite} from "./sources.js?v=10";
-import {decodeChip} from "./chiptunes.js?v=10";
+import {decodeChip} from "./chiptunes.js?v=11";
 import {offlineEpisode} from "./offline.js?v=3";
 import {radioSongReader} from "./radio-metadata.js?v=1";
 
@@ -120,15 +120,16 @@ export class Player {
     const advanceOnFailure = this.pendingChip?.advanceOnFailure;
     this.cancelChip();
     if (cancelled) return;
+    const saved = this.downloaded(track.id);
     if (this.track?.id === track.id) {
       if (this.playing) return this.pause();
-      if (this.audio.getAttribute("src") && this.track.url === track.url && this.track.alternateUrl === track.alternateUrl) {
+      if (this.audio.getAttribute("src") && this.track.url === track.url && this.track.alternateUrl === track.alternateUrl &&
+          !(this.track.limited && saved && !saved.limited)) {
         this.track = {...track, limited:this.track.limited};
         this.queue = queue.filter((item) => item.url);
         return this.toggle();
       }
     }
-    const saved = this.downloaded(track.id);
     let source;
     let blob;
     if (track.kind === "chip") {
@@ -136,7 +137,7 @@ export class Player {
       this.pendingChip = update;
       this.updateControls();
       try {
-        const offline = saved && await offlineEpisode(track.id).catch(() => null);
+        const offline = saved && await offlineEpisode(track.id, {asBlob:Boolean(saved.limited)}).catch(() => null);
         if (this.pendingChip !== update) return;
         if (offline) {
           source = offline.url;
@@ -217,7 +218,7 @@ export class Player {
       this.status(this.currentSong ? [this.currentSong.artist, this.currentSong.title].filter(Boolean).join(" · ") : this.track.detail);
       const source = this.audio.currentSrc;
       if (this.radioMonitor?.source !== source) this.monitorRadio(source);
-    } else this.status(this.track.limited ? `${this.track.detail} · 6-minute preview` : this.track.detail);
+    } else this.status(this.track.limited ? `${this.track.detail} · Saved preview` : this.track.detail);
   }
 
   updateMediaMetadata() {
@@ -325,6 +326,8 @@ export class Player {
   async resume(attempt = this.request) {
     if (attempt !== this.request || !this.track) return;
     if (this.track.kind === "radio") return this.startRadio();
+    const saved = this.track.limited && this.downloaded(this.track.id);
+    if (this.audio.paused && saved && !saved.limited) return this.select(this.track, this.queue);
     if (!this.audio.getAttribute("src")) return;
     try {
       await this.audio.play();
