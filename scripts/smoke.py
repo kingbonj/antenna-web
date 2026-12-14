@@ -186,7 +186,8 @@ def run(browser, base, output, offline_audio):
     page.get_by_role("button", name="Play station").click()
     expect(page.locator("#play-pause")).to_have_accessible_name("Pause")
     page.wait_for_function("document.getElementById('audio').currentTime > 0")
-    layout_button(page, "List view").click()
+    layout_button(page, "List view").focus()
+    layout_button(page, "List view").press("Enter")
     expect(layout_button(page, "List view")).to_be_focused()
     expect(page.locator(".station-grid .card-play").first).to_have_css("display", "flex")
     expect(page.locator("#play-pause")).to_have_accessible_name("Pause")
@@ -421,7 +422,8 @@ def library_and_offline_reader(browser, base):
     reader.get_by_role("link", name="Stations", exact=True).click()
     reader.get_by_role("link", name="Signals", exact=True).click()
     story = reader.get_by_role("button", name="Available Offline", exact=False)
-    story.click()
+    story.focus()
+    story.press("Enter")
     expect(reader.get_by_role("heading", name="Available Offline", exact=True)).to_be_visible()
     reader.go_back()
     expect(story).to_be_focused()
@@ -2055,7 +2057,8 @@ def main():
         base = f"http://127.0.0.1:{server.server_port}/{root.name}/"
         try:
             with sync_playwright() as playwright:
-                browser = getattr(playwright, args.engine).launch()
+                launch_options = {"channel": "chromium"} if args.engine == "chromium" else {}
+                browser = getattr(playwright, args.engine).launch(**launch_options)
                 offline_audio = args.engine == "chromium" or args.verify_offline_audio
                 run(browser, base, args.screenshots, offline_audio)
                 mobile(browser, base, args.screenshots)
