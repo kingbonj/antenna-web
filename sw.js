@@ -1,5 +1,5 @@
 const cachePrefix = "antenna-web-shell-";
-const shell = cachePrefix + "v48";
+const shell = cachePrefix + "v49";
 const downloads = "antenna-web-downloads-v1";
 const artwork = "antenna-web-featured-artwork-v1";
 const soundFonts = "antenna-web-soundfonts-v1";
@@ -76,12 +76,14 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  if (url.searchParams.has("refresh") && directories.has(url.origin + url.pathname)) return;
   if (request.url.startsWith(downloadDirectory)) {
     event.respondWith(serveDownload(request));
     return;
   }
   if (request.headers.has("Range")) return;
-  if (request.mode === "navigate" && request.url.startsWith(self.registration.scope) && appPages.has(new URL(request.url).pathname)) {
+  if (request.mode === "navigate" && request.url.startsWith(self.registration.scope) && appPages.has(url.pathname)) {
     event.respondWith(navigate(request));
   } else if (request.destination === "image" && request.url.startsWith(artworkDirectory) && /^[a-z0-9-]+\.webp$/.test(request.url.slice(artworkDirectory.length))) {
     event.respondWith(serveArtwork(request));

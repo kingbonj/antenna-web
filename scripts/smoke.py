@@ -1953,6 +1953,7 @@ def check_settings_updates(browser, base, checkout):
     other_tab = context.new_page()
     other_tab.goto(base, wait_until="domcontentloaded")
     other_tab.get_by_role("button", name="Save featured station").click()
+    expect(other_tab.get_by_role("button", name="Remove featured station from favorites")).to_be_visible()
     other_tab.close()
 
     app = page.get_by_role("button", name="Check for app updates", exact=True)
