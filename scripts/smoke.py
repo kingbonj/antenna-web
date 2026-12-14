@@ -1923,6 +1923,65 @@ def icy_metadata(browser, base):
     page.close()
 
 
+def rainwave_metadata(browser, base):
+    page = browser.new_page()
+    page.clock.install()
+    channels = ["game", "ocremix", "covers", "chiptune", "all", "chill"]
+    api = "https://rainwave.cc/api4/info"
+    streams = [f"https://relay.rainwave.cc/{channel}.mp3" for channel in channels]
+    calls = []
+    title = ["Fixture Radio Song"]
+    headers = {"Access-Control-Allow-Origin": "*"}
+    page.add_init_script("""localStorage.setItem('antenna-desktop-notifications', 'on');
+        window.trackNotices = [];
+        window.antennaDesktop = {notify: async notice => { window.trackNotices.push(notice); return true; }};""")
+
+    def now_playing(route):
+        request = route.request
+        assert request.method == "POST" and "cookie" not in request.headers
+        sid = int(parse_qs(request.post_data)["sid"][0])
+        calls.append(sid)
+        route.fulfill(headers=headers, json={"sched_current": {"sid": sid, "songs": [
+            {"title": title[0], "artists": [{"name": "First Artist"}, {"name": "Second Artist"}]}]}})
+
+    page.route(api, now_playing)
+    page.route(streams[0], lambda route: route.fulfill(body=audio_fixture(), content_type="audio/wav"))
+    page.goto(f"{base}?{urlencode({'station': streams[0], 'name': 'Rainwave Game'})}#stations", wait_until="domcontentloaded")
+    page.get_by_role("button", name="Play Rainwave Game").click()
+    detail = page.locator("#track-detail")
+    expect(detail).to_have_text("First Artist, Second Artist · Fixture Radio Song")
+    title[0] = "Next Rainwave Song"
+    page.clock.fast_forward(31000)
+    expect(detail).to_have_text("First Artist, Second Artist · Next Rainwave Song")
+    page.wait_for_function("window.trackNotices.some(({title}) => title === 'Next Rainwave Song')")
+    page.get_by_role("link", name="History", exact=True).filter(visible=True).click()
+    expect(page.locator(".result-title").first).to_have_text("Next Rainwave Song")
+    page.locator("#play-pause").click()
+
+    result = page.evaluate("""async (streams) => {
+        const {radioSongReader} = await import('./radio-metadata.js?v=2');
+        const {normalizeStation, stationStreams} = await import('./sources.js?v=11');
+        const signal = new AbortController().signal;
+        const songs = await Promise.all(streams.map((url) => radioSongReader(url)(signal)));
+        const legacy = streams.map((url) => stationStreams({url:url.replace('.mp3', '.ogg')})[0]);
+        const discovered = normalizeStation({name:'Rainwave Covers',url:'http://allrelays.rainwave.cc/covers.ogg'}).url;
+        return {songs, legacy, discovered};
+    }""", streams)
+    assert len(result["songs"]) == 6 and all(song["title"] == title[0] for song in result["songs"])
+    assert result["legacy"] == streams and result["discovered"] == streams[2]
+    assert calls[:2] == [1, 1] and sorted(calls[2:]) == list(range(1, 7))
+
+    page.unroute(api)
+    page.route(api, lambda route: route.fulfill(status=503, headers=headers))
+    page.route("https://relay.rainwave.cc/status-json.xsl", lambda route: route.fulfill(headers=headers, json={
+        "icestats": {"source": {"listenurl": streams[0], "title": "Fallback title"}}}))
+    assert page.evaluate("""async (stream) => {
+        const {radioSongReader} = await import('./radio-metadata.js?v=2');
+        return radioSongReader(stream)(new AbortController().signal);
+    }""", streams[0]) == {"title": "Fallback title", "artist": ""}
+    page.close()
+
+
 def settings_updates(browser, root):
     with TemporaryDirectory() as temporary:
         checkout = Path(temporary) / root.name
@@ -2100,6 +2159,7 @@ def main():
                     desktop_notifications(browser, base)
                     playback_history(browser, base)
                     icy_metadata(browser, base)
+                    rainwave_metadata(browser, base)
                 browser.close()
             print(f"{args.engine}: discovery, genre search, live audio, stream recovery, favorites, feeds, fullscreen, list and tile views and offline cache checks passed")
             print(f"{args.engine}: Old Time Radio search, numbered episodes, favorites, artwork and offline downloads passed")

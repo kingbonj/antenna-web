@@ -1,3 +1,5 @@
+import {officialRainwaveStream} from "./radio-metadata.js?v=2";
+
 const radioServers = ["https://de1.api.radio-browser.info", "https://de2.api.radio-browser.info"];
 const syndicationTags = new Set(["content", "encoded", "description", "summary"]);
 const topicOutput = "https://raw.githubusercontent.com/feedrule/indexer/output/";
@@ -60,6 +62,8 @@ function stableStreamUrl(value) {
 }
 
 export function stationStreams(station) {
+  const official = officialRainwaveStream(station.url, station.alternateUrl, station.site);
+  if (official) return [official];
   return [...new Set([station.url, station.alternateUrl].map(stableStreamUrl).filter(Boolean))];
 }
 
@@ -77,8 +81,9 @@ export function stationWebsite(station) {
 }
 
 export function normalizeStation(data) {
-  const original = httpsUrl(data.url);
-  const stream = httpsUrl(data.url_resolved) || original;
+  const official = officialRainwaveStream(data.url_resolved, data.url, data.homepage);
+  const original = official || httpsUrl(data.url);
+  const stream = official || httpsUrl(data.url_resolved) || original;
   if (!stream || typeof data.name !== "string" || !data.name.trim()) return null;
   const name = data.name.trim().slice(0, 160);
   const tags = String(data.tags || "").slice(0, 500);

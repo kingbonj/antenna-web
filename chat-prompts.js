@@ -1,4 +1,4 @@
-import {safeUrl} from "./sources.js?v=10";
+import {safeUrl} from "./sources.js?v=11";
 
 export const chatGptHome = "https://chatgpt.com/";
 

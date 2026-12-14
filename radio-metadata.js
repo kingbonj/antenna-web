@@ -1,6 +1,7 @@
 const metadataTimeout = 3500;
 const maxIcyInterval = 128 * 1024;
 const maxIcyMetadata = 255 * 16;
+const rainwaveStations = new Map([["game", 1], ["ocremix", 2], ["covers", 3], ["chiptune", 4], ["all", 5], ["chill", 6]]);
 
 function songText(value) {
   return typeof value === "string" ? value.replace(/\p{Cc}/gu, " ").trim().slice(0, 220) : "";
@@ -9,6 +10,29 @@ function songText(value) {
 function mountPath(value, base) {
   try { return decodeURIComponent(new URL(value, base).pathname).replace(/\/+$/, ""); }
   catch { return ""; }
+}
+
+function rainwaveChannel(stream) {
+  const url = URL.parse(stream);
+  if (!url || !/(^|\.)rainwave\.cc$/.test(url.hostname)) return undefined;
+  const mount = /^\/([a-z]+)(?:\.(?:mp3|ogg|opus|aac))?\/?$/.exec(url.pathname)?.[1];
+  return rainwaveStations.has(mount) ? mount : undefined;
+}
+
+export function officialRainwaveStream(...addresses) {
+  const channel = addresses.map(rainwaveChannel).find(Boolean);
+  return channel && `https://relay.rainwave.cc/${channel}.mp3`;
+}
+
+async function rainwaveSong(sid, signal) {
+  const response = await fetch("https://rainwave.cc/api4/info", {method:"POST", body:new URLSearchParams({sid}),
+    credentials:"omit", cache:"no-store", signal});
+  if (!response.ok) throw new Error("Rainwave track metadata is unavailable");
+  const {sched_current:event} = await response.json();
+  const song = event?.sid === sid && event.songs?.[0];
+  const title = songText(song?.title);
+  const artists = Array.isArray(song?.artists) ? song.artists.map((artist) => songText(artist?.name)).filter(Boolean) : [];
+  return title ? {title, artist:songText(artists.join(", "))} : null;
 }
 
 async function icecastSong(stream, signal) {
@@ -66,9 +90,18 @@ async function icySong(stream, signal) {
 }
 
 export function radioSongReader(stream) {
+  const sid = rainwaveStations.get(rainwaveChannel(stream));
   let read;
   return async (signal) => {
     const withTimeout = () => AbortSignal.any([signal, AbortSignal.timeout(metadataTimeout)]);
+    if (sid) {
+      try {
+        const song = await rainwaveSong(sid, withTimeout());
+        if (song) return song;
+      } catch (error) {
+        if (signal.aborted) throw error;
+      }
+    }
     if (read) return read(stream, withTimeout());
     let icecastAvailable = false;
     try {

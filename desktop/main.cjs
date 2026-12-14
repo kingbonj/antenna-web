@@ -62,12 +62,15 @@ async function importLibrary() {
     throw new Error("Invalid Antenna library backup");
   }
   const existing = await window.webContents.executeJavaScript(`import('./library.js?v=1').then(({readLibrary}) => readLibrary())`);
+  const {officialRainwaveStream} = await import("../radio-metadata.js");
+  const officialStream = (item) => item.kind === "radio" && officialRainwaveStream(item.url, item.alternateUrl, item.site);
   const combined = {...library, ...existing};
   for (const name of ["favorites", "recent", "follows", "saved"]) {
     const unique = new Map();
     for (const item of [...(existing[name] || []), ...(library[name] || [])]) {
-      const id = name === "favorites" ? item.url || item.id : name === "follows" ? `${item.kind}:${item.url}` : item.id || item.url;
-      if (id && !unique.has(id)) unique.set(id, item);
+      const official = name === "favorites" && officialStream(item);
+      const id = name === "favorites" ? official || item.url || item.id : name === "follows" ? `${item.kind}:${item.url}` : item.id || item.url;
+      if (id && !unique.has(id)) unique.set(id, official ? {...item, url:official, alternateUrl:undefined} : item);
     }
     combined[name] = [...unique.values()];
   }
@@ -89,16 +92,19 @@ async function importLibrary() {
   combined.settings.navigation = {...library.settings.navigation, ...desktopSettings.navigation};
   const data = JSON.stringify(combined);
   const snapshot = JSON.stringify(JSON.stringify({snapshot:catalogue}));
-  await window.webContents.executeJavaScript(`(async () => {
+  const verified = await window.webContents.executeJavaScript(`(async () => {
     if (${Boolean(catalogue)}) {
       const cache = await caches.open(${JSON.stringify(catalogueCache)});
       const path = './data/catalogue-snapshot';
       if (!await cache.match(path)) await cache.put(path, new Response(${snapshot}, {headers:{'Content-Type':'application/json'}}));
     }
-    const {updateLibrary} = await import('./library.js?v=1');
+    const {readLibrary, updateLibrary} = await import('./library.js?v=1');
     await updateLibrary(() => (${data}));
+    const saved = new Set((await readLibrary()).favorites.map(item => item.url || item.id));
+    return ${JSON.stringify(library.favorites.map((item) => officialStream(item) || item.url || item.id).filter(Boolean))}.filter(id => saved.has(id)).length;
   })()`);
   await window.loadURL(address.href);
+  console.info(`Antenna library imported. Verified ${verified} supplied favourites.`);
 }
 
 function appPage(value) {

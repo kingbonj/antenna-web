@@ -1,9 +1,9 @@
 import {icon} from "./ui.js?v=10";
-import {stationStreams, stationWebsite} from "./sources.js?v=10";
+import {stationStreams, stationWebsite} from "./sources.js?v=11";
 import {decodeChip} from "./chiptunes.js?v=12";
 import {offlineEpisode} from "./offline.js?v=4";
 import {connectChipOutput, prepareChipOutput} from "./chip-playback.js?v=1";
-import {radioSongReader} from "./radio-metadata.js?v=1";
+import {radioSongReader} from "./radio-metadata.js?v=2";
 
 const stationStartTimeout = 10000;
 const radioSongInterval = 30000;
