@@ -1,5 +1,5 @@
 const cachePrefix = "antenna-web-shell-";
-const shell = cachePrefix + "v50";
+const shell = cachePrefix + "v51";
 const downloads = "antenna-web-downloads-v1";
 const artwork = "antenna-web-featured-artwork-v1";
 const soundFonts = "antenna-web-soundfonts-v1";
@@ -8,7 +8,7 @@ const artworkDirectory = new URL("./assets/featured/", self.registration.scope).
 const chipCatalogue = new URL("./data/chip-catalogue.json?v=2", self.registration.scope).href;
 const chipGameListings = new URL("./data/chip-game-listings.json?v=1", self.registration.scope).href;
 const midiSoundFont = new URL("./vendor/timgm6mb/TimGM6mb.sf2?v=1", self.registration.scope).href;
-const appEntry = "./releases/a452f112be9765bc/app.js?v=43";
+const appEntry = "./releases/dd949c8bf2f2f309/app.js?v=44";
 const modulePath = appEntry.slice(0, appEntry.lastIndexOf("/") + 1);
 const build = new URL(appEntry, self.location.href).searchParams.get("v");
 const indexPage = `./index.html?v=${build}`;
@@ -18,7 +18,7 @@ const directories = new Set(["stations", "podcasts", "feeds"].map((kind) =>
 const resources = [
   indexPage, appEntry, ...["styles.css?v=24", "artwork.js?v=1", "updates.js?v=3", "notifications.js?v=2",
     "offline.js?v=4", "navigation.js?v=2", "ui.js?v=10", "player.js?v=28", "history.mjs?v=1", "radio-metadata.js?v=2",
-    "sources.js?v=11", "chiptunes.js?v=12", "chat-prompts.js?v=1", "library.js?v=1", "chip-playback.js?v=1",
+    "sources.js?v=11", "chiptunes.js?v=12", "chat-prompts.js?v=1", "library.js?v=1", "backup.js?v=1", "chip-playback.js?v=1",
     "chip-worker.js?v=8"].map((name) => modulePath + name),
   "./vendor/lamejs/lamejs.mjs",
   "./manifest.webmanifest", "./assets/icon-192.png?v=2", "./assets/radio.webp", "./assets/general_headphones.webp", "./assets/dm-sans.ttf",

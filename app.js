@@ -8,6 +8,7 @@ import {Player, formatTime} from "./player.js?v=28";
 import {chatConversationUrl, chatExcerpt, chatPrompt} from "./chat-prompts.js?v=1";
 import {tabReordering} from "./navigation.js?v=2";
 import {legacyLibrary, readLibrary, updateLibrary, watchLibrary, recentFeeds, storeRecentFeed} from "./library.js?v=1";
+import {backupSizeLimit, createBackup, readBackup, restoreBackup} from "./backup.js?v=1";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork, hasEpisode, protectDownloads,
   fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder, pendingDownload, stageDownload} from "./offline.js?v=4";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=3";
@@ -42,6 +43,14 @@ const project = "https://github.com/kingbonj/antenna-web";
 const appBuild = new URL(import.meta.url).searchParams.get("v");
 
 const stored = legacyLibrary();
+const notificationKey = "antenna-desktop-notifications";
+const chatConversationKey = "antenna-chatgpt-conversation";
+
+function legacyPreference(key) {
+  try { return localStorage.getItem(key); }
+  catch { return null; }
+}
+
 function signalDays(value) {
   return Number.isSafeInteger(value) && value > 0 ? value : defaultSignalDays;
 }
@@ -55,7 +64,9 @@ function navigationSettingsOf(value) {
 function librarySettings(value) {
   return {theme:"dark", accent:"amber", volume:0.8, relay:false, ...value,
     views:{...value?.views}, featured:{...value?.featured}, artwork:{...value?.artwork},
-    signalDays:signalDays(value?.signalDays), navigation:navigationSettingsOf(value?.navigation)};
+    signalDays:signalDays(value?.signalDays), navigation:navigationSettingsOf(value?.navigation),
+    notifications:typeof value?.notifications === "boolean" ? value.notifications : undefined,
+    chatConversation:typeof value?.chatConversation === "string" ? chatConversationUrl(value.chatConversation) : undefined};
 }
 
 const library = {
@@ -63,15 +74,12 @@ const library = {
   history:playbackHistory(stored),
   follows:Array.isArray(stored.follows) ? stored.follows : [],
   saved:Array.isArray(stored.saved) ? stored.saved : [],
+  customStations:Array.isArray(stored.customStations) ? stored.customStations : [],
   downloads:currentDownloads(Array.isArray(stored.downloads) ? stored.downloads : []),
   settings:librarySettings(stored.settings),
 };
-const notificationKey = "antenna-desktop-notifications";
-const chatConversationKey = "antenna-chatgpt-conversation";
-
-function notificationsEnabled() {
-  try { return localStorage.getItem(notificationKey) === "on"; }
-  catch { return false; }
+function notificationsEnabled(settings = library.settings) {
+  return settings.notifications ?? (legacyPreference(notificationKey) === "on");
 }
 
 let route = "stations";
@@ -87,7 +95,7 @@ const catalogueStatus = {stations:"loading", podcasts:"loading", feeds:"loading"
 let resultLimit = resultPageSize;
 let timelineController;
 let stations = [];
-const addedStations = [];
+let catalogueStations = [];
 let directory = [];
 let featuredPodcasts = [];
 let installedHash;
@@ -123,7 +131,10 @@ const tabOrder = tabReordering(node("navigation"), () => library.settings.naviga
 });
 
 function applyLibrary(snapshot) {
+  const before = library.customStations;
   for (const field of ["favorites", "follows", "saved"]) library[field] = Array.isArray(snapshot[field]) ? snapshot[field] : [];
+  library.customStations = Array.isArray(snapshot.customStations) ? snapshot.customStations : [];
+  if (JSON.stringify(before) !== JSON.stringify(library.customStations)) syncStations();
   library.history = playbackHistory(snapshot);
   library.settings = librarySettings(snapshot.settings);
 }
@@ -242,6 +253,12 @@ const player = new Player({
   played:recordPlayback,
   remember:(volume) => void saveSetting("volume", volume),
 });
+
+function applyVolume() {
+  player.audio.volume = Math.max(0, Math.min(1, Number(library.settings.volume) || 0));
+  node("volume").value = player.audio.volume;
+  player.updateMute();
+}
 askTrack.addEventListener("click", (event) => {
   const track = player.track;
   if (!track) return;
@@ -285,10 +302,15 @@ function validateCatalogue(snapshot) {
   return records;
 }
 
+function syncStations() {
+  const bundledUrls = new Set(catalogueStations.map(({url}) => url));
+  stations = [...library.customStations.filter(({url}) => !bundledUrls.has(url)), ...catalogueStations];
+}
+
 function applyCatalogue(records) {
-  catalogueStationCount = records.stations.length;
-  const bundledUrls = new Set(records.stations.map(({url}) => url));
-  stations = [...addedStations.filter(({url}) => !bundledUrls.has(url)), ...records.stations];
+  catalogueStations = records.stations;
+  catalogueStationCount = catalogueStations.length;
+  syncStations();
   featuredPodcasts = records.podcasts;
   directory = records.feeds;
   for (const category of Object.keys(catalogueStatus)) catalogueStatus[category] = "ready";
@@ -1078,9 +1100,8 @@ function externalLink(label, address, iconOnly = false, symbol = "link") {
   return link;
 }
 
-function readChatConversation() {
-  try { return chatConversationUrl(localStorage.getItem(chatConversationKey)); }
-  catch { return ""; }
+function readChatConversation(settings = library.settings) {
+  return settings.chatConversation ?? chatConversationUrl(legacyPreference(chatConversationKey));
 }
 
 function promptFor(item, {song, duration} = {}) {
@@ -1599,6 +1620,11 @@ function articleRow(item, showPreview = false) {
 
 function renderArticleBody(item) {
   const body = element("div", "article-body");
+  if (item.bookmarkOnly) {
+    body.append(element("p", "article-text", item.link ? "Open the publisher’s link to read this saved article." :
+      "This saved article has no offline copy."));
+    return body;
+  }
   const text = item.text || "";
   const appendText = (value) => { if (value.trim()) body.append(element("p", "article-text", value.trim())); };
   function appendImage(url, alt = "") {
@@ -1640,7 +1666,10 @@ function detailPage() {
     reader.append(title, element("p","article-meta",[article.publisher, displayDate(article.date)].filter(Boolean).join(" · ")));
     const actions = element("div","article-actions");
     const saved = library.saved.some((item) => item.id === article.id);
-    actions.append(button(saved ? "Remove saved copy" : "Save offline", () => toggleSaved(article), {symbol:"bookmark"}));
+    const saveLabel = article.bookmarkOnly ? (saved ? "Remove saved link" : "Save link") :
+      (saved ? "Remove saved copy" : "Save offline");
+    actions.append(button(saveLabel,
+      () => toggleSaved(article), {symbol:"bookmark"}));
     const address = itemLink(article);
     if (address) actions.append(button("Copy link", () => copyLink(address), {symbol:"copy"}));
     actions.append(askChatGPT(article, {iconOnly:false}));
@@ -1954,7 +1983,9 @@ async function toggleSaved(item) {
   });
   if (!saved) return;
   render();
-  toast(library.saved.some((entry) => entry.id === item.id) ? "Saved for offline reading" : "Saved copy removed");
+  const present = library.saved.some((entry) => entry.id === item.id);
+  if (item.bookmarkOnly) toast(present ? "Link saved" : "Saved link removed");
+  else toast(present ? "Saved for offline reading" : "Saved copy removed");
 }
 
 async function download(item) {
@@ -2181,22 +2212,30 @@ function addSource(kind) {
   address.required = true;
   const label = element("input");
   label.maxLength = 160;
+  let saving = false;
   if (isRadio) box.append(labeledField("Station name", label));
   box.append(labeledField(isRadio ? "Stream URL" : "RSS feed URL", address));
-  const submit = () => {
+  const submit = async () => {
+    if (saving) return;
     const url = (isRadio ? httpsUrl : safeUrl)(address.value.trim());
     address.setCustomValidity(url ? "" : isRadio ? "Enter an HTTPS stream URL." : "Enter an RSS feed address.");
     if (!address.reportValidity()) return;
-    dialog.close();
     if (isRadio) {
       const station = normalizeStation({name:label.value.trim() || new URL(url).hostname, url});
-      if (!isFavorite(station)) toggleFavorite(station);
-      if (!stations.some((item) => item.url === station.url)) {
-        addedStations.unshift(station);
-        stations.unshift(station);
-      }
+      saving = true;
+      const saved = await commitLibrary((current) => {
+        const favorites = current.favorites || [];
+        const customStations = current.customStations || [];
+        return {...current, favorites:favorites.some((item) => sameFavorite(item, station)) ? favorites : [station, ...favorites],
+          customStations:customStations.some(({url}) => url === station.url) ? customStations : [station, ...customStations]};
+      });
+      saving = false;
+      if (!saved) return;
+      dialog.close();
+      render();
       player.select(station);
     } else {
+      dialog.close();
       openFeed({url, title:new URL(url).hostname, kind});
     }
   };
@@ -2334,12 +2373,13 @@ function notificationsSettings() {
     enabled.checked = notificationsEnabled() && permission === "granted";
     test.disabled = !enabled.checked;
     status.textContent = permission === "denied" ? "Notifications are blocked by your browser’s site settings." :
-      permission === "unsupported" ? "System notifications are unavailable in this browser." : "";
+      permission === "unsupported" ? "System notifications are unavailable in this browser." :
+      permission === "default" && notificationsEnabled() ? "Allow notifications in this browser to use your saved preference." : "";
   }
   enabled.addEventListener("change", async () => {
     const requested = enabled.checked;
     enabled.disabled = true;
-    try { localStorage.setItem(notificationKey, requested && await requestNotifications() ? "on" : "off"); }
+    try { await saveSetting("notifications", requested && await requestNotifications()); }
     catch { toast("Couldn’t save the notification preference."); }
     sync();
   });
@@ -2382,6 +2422,91 @@ function downloadsSettings() {
   return section;
 }
 
+function backupSettings() {
+  const section = settingsSection("Backup and restore");
+  const status = element("p", "settings-feedback");
+  status.setAttribute("role", "status");
+  const save = button("Download backup", async () => {
+    save.disabled = true;
+    status.textContent = "";
+    try {
+      const snapshot = await readLibrary();
+      const settings = librarySettings(snapshot.settings);
+      const backup = createBackup({...snapshot, settings:{...settings, chatConversation:readChatConversation(settings),
+        notifications:notificationsEnabled(settings)}});
+      const file = new Blob([JSON.stringify(backup), "\n"], {type:"application/json"});
+      if (file.size > backupSizeLimit) {
+        status.textContent = "Your library is too large for a 5 MB backup.";
+        return;
+      }
+      const link = element("a");
+      link.href = URL.createObjectURL(file);
+      link.download = "antenna-backup.json";
+      link.hidden = true;
+      document.body.append(link);
+      link.click();
+      const address = link.href;
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(address), 30000);
+      status.textContent = "Backup ready.";
+    } catch {
+      status.textContent = "Couldn’t open the library to create a backup.";
+    } finally { save.disabled = false; }
+  }, {symbol:"download",className:"button small outlined"});
+
+  const fileInput = element("input");
+  fileInput.type = "file";
+  fileInput.accept = ".json,application/json";
+  fileInput.hidden = true;
+  const restore = button("Restore from file", () => fileInput.click(), {className:"button small outlined"});
+  restore.id = "restore-backup";
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files[0];
+    fileInput.value = "";
+    if (!file) return;
+    restore.disabled = true;
+    status.textContent = "";
+    try {
+      const backup = await readBackup(file);
+      if (route !== "settings") return;
+      const copy = element("div");
+      copy.append(element("p", "", "Restore the preferences from this file and merge its library with this device’s library?"));
+      const counts = [
+        [backup.follows, "subscription"], [backup.favorites, "favourite"], [backup.customStations, "custom station"],
+        [backup.saved, "saved link"], [backup.history, "history entry", "history entries"],
+      ];
+      const summary = element("ul");
+      for (const [entries, singular, plural = `${singular}s`] of counts) {
+        if (entries.length) summary.append(element("li", "", `${entries.length.toLocaleString()} ${entries.length === 1 ? singular : plural}`));
+      }
+      if (summary.childElementCount) copy.append(summary);
+      const confirm = button("Restore backup", async () => {
+        confirm.disabled = true;
+        if (!await commitLibrary((current) => restoreBackup(current, backup))) {
+          confirm.disabled = false;
+          return;
+        }
+        applyTheme();
+        applyVolume();
+        tabOrder.applyOrder();
+        updateArticleHistory(library.settings.signalDays);
+        dialog.close();
+        render();
+        if (onTimeline()) void refreshTimeline();
+        node("restore-backup")?.focus({preventScroll:true});
+        toast("Library and settings restored.");
+      }, {className:"button primary"});
+      openDialog("Restore Antenna backup?", copy, [confirm]);
+    } catch (error) {
+      status.textContent = error.message || "Couldn’t read this backup.";
+    } finally { restore.disabled = false; }
+  });
+  const actions = element("div", "settings-notification-actions");
+  actions.append(save, restore, status, fileInput);
+  section.append(element("p", "", "Download a small JSON file with your settings, subscriptions, favourites, custom stations, saved links and playback history. Offline downloads, article copies and caches stay on this device."), actions);
+  return section;
+}
+
 function chatSettings() {
   const section = settingsSection("ChatGPT");
   const form = element("form", "settings-choices chat-settings");
@@ -2395,7 +2520,7 @@ function chatSettings() {
   const saveAddress = element("button", "button small outlined", "Save conversation");
   saveAddress.type = "submit";
   address.addEventListener("input", () => address.setCustomValidity(""));
-  form.addEventListener("submit", (event) => {
+  form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const conversation = chatConversationUrl(address.value);
     if (address.value.trim() && !conversation) {
@@ -2403,13 +2528,11 @@ function chatSettings() {
       address.reportValidity();
       return;
     }
-    try {
-      if (conversation) localStorage.setItem(chatConversationKey, conversation);
-      else localStorage.removeItem(chatConversationKey);
+    if (await saveSetting("chatConversation", conversation)) {
       address.value = conversation;
       if (player.track) updateNowPlaying(player.track, player.playing, player.pendingChip?.track);
       toast(conversation ? "ChatGPT conversation saved on this device." : "ChatGPT conversation removed. Save an address to use Ask ChatGPT.");
-    } catch { toast("Couldn’t save the ChatGPT preference."); }
+    }
   });
   form.append(labeledField("ChatGPT conversation URL", address), saveAddress);
   section.append(form, description);
@@ -2542,7 +2665,7 @@ function settingsPage() {
     externalLink("Credits", `${project}/blob/main/NOTICE.md`));
   about.append(identity, element("p", "settings-description", "An installable app for live radio, podcasts, Old Time Radio, chiptunes and RSS, ported from Antenna for Android."), links);
   page.append(heading, featuredBanner("", "Antenna", "Appearance, downloads and updates", asset("radio"), [], "settings-hero", "settings:banner"),
-    navigationSettings(), appearance, updates, downloadsSettings(), notificationsSettings(), chatSettings(), feeds, about);
+    navigationSettings(), appearance, backupSettings(), updates, downloadsSettings(), notificationsSettings(), chatSettings(), feeds, about);
   return page;
 }
 
@@ -2810,13 +2933,14 @@ window.addEventListener("storage", (event) => {
 });
 watchLibrary((snapshot) => {
   const before = library.settings;
-  const changed = ["favorites", "follows", "saved"].some((field) =>
+  const changed = ["favorites", "follows", "saved", "customStations"].some((field) =>
     JSON.stringify(snapshot[field] || []) !== JSON.stringify(library[field]));
   const historyChanged = JSON.stringify(playbackHistory(snapshot)) !== JSON.stringify(library.history);
   applyLibrary(snapshot);
   const settingsChanged = JSON.stringify(before) !== JSON.stringify(library.settings);
   tabOrder.applyOrder();
   if (before.theme !== library.settings.theme || before.accent !== library.settings.accent) applyTheme();
+  if (before.volume !== library.settings.volume) applyVolume();
   if (before.signalDays !== library.settings.signalDays) updateArticleHistory(library.settings.signalDays);
   if (changed || settingsChanged || historyChanged && ["history", "stations"].includes(route)) render();
   if (onTimeline() && (changed || settingsChanged)) void refreshTimeline();
@@ -2847,8 +2971,8 @@ async function loadDirectories() {
       if (kind === "stations") {
         const incoming = rows.map(normalizeStation).filter(Boolean);
         catalogueStationCount = incoming.length;
-        const seen = new Set(incoming.map(({url}) => url));
-        stations = [...addedStations.filter(({url}) => !seen.has(url)), ...incoming];
+        catalogueStations = incoming;
+        syncStations();
         const current = catalogueResults.items[0];
         if (current?.id === current?.url && query === current?.title) {
           const known = incoming.find(({url}) => url === current.url);
@@ -2870,8 +2994,7 @@ async function loadDirectories() {
 async function boot() {
   try { applyLibrary(await readLibrary()); }
   catch { toast("Couldn’t open browser library storage. Existing local preferences may still be available."); }
-  player.audio.volume = Math.max(0, Math.min(1, Number(library.settings.volume) || 0));
-  node("volume").value = player.audio.volume;
+  applyVolume();
   applyTheme();
   tabOrder.applyOrder();
   connectivity();

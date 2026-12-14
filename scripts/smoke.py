@@ -1982,6 +1982,126 @@ def rainwave_metadata(browser, base):
     page.close()
 
 
+def library_backup(browser, base):
+    original = browser.new_context(accept_downloads=True)
+    page = original.new_page()
+    page.add_init_script(f"""localStorage.setItem('antenna-chatgpt-conversation', {json.dumps(CHAT_CONVERSATION)});
+        localStorage.setItem('antenna-desktop-notifications', 'on');""")
+    page.goto(base + "#favorites", wait_until="domcontentloaded")
+    page.get_by_role("button", name="Add station", exact=True).click()
+    page.get_by_label("Station name").fill("Custom Backup Radio")
+    page.get_by_label("Stream URL").fill("https://fixture.example/custom-radio.mp3")
+    page.get_by_role("button", name="Save and play", exact=True).click()
+    expect(page.get_by_role("button", name="Save and play", exact=True)).to_have_count(0)
+    page.wait_for_function("""async () => {
+        const {readLibrary} = await import('./library.js?v=1');
+        return (await readLibrary()).customStations?.[0].title === 'Custom Backup Radio';
+    }""")
+    page.evaluate("""async () => {
+        const {updateLibrary} = await import('./library.js?v=1');
+        await updateLibrary(current => ({...current,
+            settings:{...current.settings,theme:'light',accent:'teal',volume:.4,relay:false,signalDays:14,
+                navigation:{order:['signals','stations','favorites','podcasts','otr','chipplayer'],landing:'signals'},
+                artwork:{'settings:banner':'midnight-aerial'},views:{stations:'list'},
+                featured:{'stations:discover':{id:current.customStations[0].id,item:current.customStations[0]}}},
+            follows:[{kind:'feed',title:'Custom News',url:'https://fixture.example/custom.xml',relay:true},
+                {kind:'podcast',title:'Custom Podcast',url:'https://fixture.example/podcast.xml'}],
+            favorites:[...current.favorites,{id:'fixture-otr',kind:'otr',title:'Restored Series',url:'https://archive.org/details/example'},
+                {id:'chip-game:Nintendo SNES/Demo',kind:'chip-game',title:'Demo',
+                    cataloguePath:'Nintendo SNES/Demo',link:'https://chiptune.app/browse/Nintendo%20SNES/Demo'}],
+            saved:[{kind:'article',id:'bookmarked',title:'Saved backup article',link:'https://fixture.example/article',
+                text:'OFFLINE-ARTICLE-CONTENT',images:[]}],
+            downloads:[{id:'legacy-download',title:'OFFLINE-DOWNLOAD-METADATA'}],
+            history:[{id:'history-backup',track:current.customStations[0],song:{title:'A recorded play',artist:'A radio artist'},playedAt:1700000000000}],
+        }));
+        const cache = await caches.open('antenna-web-downloads-v1');
+        await cache.put('./downloaded/source-only', new Response('OFFLINE-AUDIO-BYTES'));
+    }""")
+    page.get_by_role("link", name="Settings", exact=True).filter(visible=True).click()
+    page.wait_for_function("navigator.serviceWorker.controller !== null")
+    original.set_offline(True)
+    with page.expect_download() as created:
+        page.get_by_role("button", name="Download backup", exact=True).click()
+    download = created.value
+    assert download.suggested_filename == "antenna-backup.json"
+    payload = download.path().read_bytes()
+    document = json.loads(payload)
+    assert len(payload) < 8192 and b"OFFLINE-" not in payload
+    assert "downloads" not in document and "text" not in document["saved"][0]
+    assert document["follows"][0]["relay"] and document["settings"]["notifications"]
+    assert document["settings"]["chatConversation"] == CHAT_CONVERSATION
+    original.close()
+
+    destination = browser.new_context()
+    target = destination.new_page()
+    target.goto(base + "#settings", wait_until="domcontentloaded")
+    target.wait_for_function("navigator.serviceWorker.controller !== null")
+    target.evaluate("""async () => {
+        const {updateLibrary} = await import('./library.js?v=1');
+        await updateLibrary(current => ({...current, favorites:[{kind:'radio',id:'existing',title:'Existing radio',
+            url:'https://fixture.example/existing.mp3'}, {kind:'radio',id:'https://fixture.example/custom-radio.mp3',
+            title:'Custom Backup Radio',url:'https://fixture.example/old-radio.mp3'}]}));
+        const cache = await caches.open('antenna-web-downloads-v1');
+        await cache.put('./downloaded/retained', new Response('retained'));
+        localStorage.setItem('antenna-offline-library-v1', JSON.stringify({items:[{id:'retained',title:'Existing download'}]}));
+    }""")
+    destination.set_offline(True)
+
+    def select_backup(contents):
+        restore = target.get_by_role("button", name="Restore from file", exact=True)
+        with target.expect_file_chooser() as opened:
+            restore.click()
+        opened.value.set_files({"name":"antenna-backup.json", "mimeType":"application/json", "buffer":contents})
+
+    select_backup(b'{"format":"antenna-config","version":100}')
+    expect(target.get_by_text("This Antenna backup uses an unsupported version.", exact=True)).to_be_visible()
+    select_backup(payload)
+    confirmation = target.get_by_role("dialog", name="Restore Antenna backup?")
+    confirmation.get_by_role("button", name="Cancel").click()
+    expect(target.locator("html")).to_have_attribute("data-theme", "dark")
+    for _ in range(2):
+        select_backup(payload)
+        confirmation.get_by_role("button", name="Restore backup").click()
+        expect(confirmation).to_have_count(0)
+        expect(target.get_by_text("Library and settings restored.", exact=True)).to_be_visible()
+    expect(target.locator("html")).to_have_attribute("data-theme", "light")
+    expect(target.locator("html")).to_have_attribute("data-accent", "teal")
+    assert float(target.get_by_role("slider", name="Volume").input_value()) == 0.4
+    expect(target.get_by_role("combobox", name="Landing page")).to_have_value("signals")
+    expect(target.get_by_role("textbox", name="ChatGPT conversation URL")).to_have_value(CHAT_CONVERSATION)
+    expect(target.get_by_label("Article history (days)")).to_have_value("14")
+    assert target.evaluate("""async () => {
+        const config = await (await import('./library.js?v=1')).readLibrary();
+        const manifest = JSON.parse(localStorage.getItem('antenna-offline-library-v1'));
+        const cache = await caches.open('antenna-web-downloads-v1');
+        return config.favorites.length === 4 && config.follows.length === 2 && config.customStations.length === 1 &&
+            config.history.length === 1 && config.saved.length === 1 && config.saved[0].bookmarkOnly &&
+            config.settings.views.stations === 'list' && config.settings.notifications &&
+            config.settings.artwork['settings:banner'] === 'midnight-aerial' &&
+            config.settings.featured['stations:discover'].item.title === 'Custom Backup Radio' &&
+            config.follows[0].relay && manifest.items.length === 1 && manifest.items[0].id === 'retained' &&
+            (await cache.match('./downloaded/retained')).ok && !await cache.match('./downloaded/source-only');
+    }""")
+    target.reload(wait_until="domcontentloaded")
+    expect(target.get_by_role("combobox", name="Landing page")).to_have_value("signals")
+    target.get_by_role("link", name="Signals", exact=True).click()
+    target.get_by_role("button", name="Following", exact=True).click()
+    expect(target.get_by_role("button", name="Custom News Following", exact=True)).to_be_visible()
+    target.get_by_role("button", name="Saved articles", exact=True).click()
+    target.get_by_role("button", name=re.compile("^Saved backup article")).click()
+    expect(target.get_by_role("link", name="Open publisher")).to_have_attribute("href", "https://fixture.example/article")
+    target.get_by_role("link", name="Podcasts", exact=True).click()
+    target.get_by_role("button", name="Subscriptions", exact=True).click()
+    expect(target.get_by_role("button", name="Custom Podcast Subscribed", exact=True)).to_be_visible()
+    target.get_by_role("link", name="Favorites", exact=True).click()
+    expect(target.get_by_role("button", name=re.compile("^Play Custom Backup Radio"))).to_be_visible()
+    expect(target.get_by_role("button", name=re.compile("^Play Existing radio"))).to_be_visible()
+    target.get_by_role("link", name="Stations", exact=True).click()
+    target.get_by_role("searchbox").fill("Custom Backup")
+    expect(target.get_by_role("button", name=re.compile("^Play Custom Backup Radio"))).to_be_visible()
+    destination.close()
+
+
 def settings_updates(browser, root):
     with TemporaryDirectory() as temporary:
         checkout = Path(temporary) / root.name
@@ -2128,9 +2248,10 @@ def main():
                 if args.core:
                     programme_startup(browser, base)
                     library_and_offline_reader(browser, base)
+                    library_backup(browser, base)
                     chip_wav_conversion(browser, base, offline_audio)
                     browser.close()
-                    print(f"{args.engine}: app shell, responsive layout, library migration, offline recovery and WAV conversion passed")
+                    print(f"{args.engine}: app shell, responsive layout, library migration, backup, offline recovery and WAV conversion passed")
                     return
                 radio_discovery(browser, base)
                 stream_recovery(browser, base)
@@ -2160,6 +2281,7 @@ def main():
                     playback_history(browser, base)
                     icy_metadata(browser, base)
                     rainwave_metadata(browser, base)
+                    library_backup(browser, base)
                 browser.close()
             print(f"{args.engine}: discovery, genre search, live audio, stream recovery, favorites, feeds, fullscreen, list and tile views and offline cache checks passed")
             print(f"{args.engine}: Old Time Radio search, numbered episodes, favorites, artwork and offline downloads passed")
