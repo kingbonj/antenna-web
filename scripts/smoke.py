@@ -399,8 +399,12 @@ def library_and_offline_reader(browser, base):
     context = browser.new_context()
     feed = "https://fixture.example/library-race.xml"
     fixture = "<rss><channel><title>Shared Fixture</title><item><title>Available Offline</title><guid>offline</guid><description>Cached text.</description></item></channel></rss>"
-    context.route(feed, lambda route: route.fulfill(body=fixture, content_type="application/rss+xml",
-        headers={"Access-Control-Allow-Origin":"*"}))
+    context.add_init_script(f"""(() => {{
+      const fetchFromNetwork = window.fetch.bind(window);
+      window.fetch = (input, options) => navigator.onLine && String(input) === {json.dumps(feed)} ?
+        Promise.resolve(new Response({json.dumps(fixture)}, {{headers:{{'Content-Type':'application/rss+xml'}}}})) :
+        fetchFromNetwork(input, options);
+    }})();""")
     radio = context.new_page()
     reader = context.new_page()
     radio.goto(base + "#stations")
