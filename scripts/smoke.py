@@ -66,6 +66,12 @@ PODCAST = """<rss version="2.0"><channel><title>Fixture podcast</title><item>
 <link>https://fixture.example/episodes/one</link>
 <description>How the fixture was made.</description>
 <enclosure url="https://fixture.example/episode.wav" type="audio/wav"/>
+</item><item>
+<title>Older fixture episode</title><guid>old-episode</guid>
+<pubDate>Fri, 02 Jan 2026 12:00:00 GMT</pubDate>
+</item><item>
+<title>Newest fixture episode</title><guid>new-episode</guid>
+<pubDate>Sat, 03 Jan 2026 12:00:00 GMT</pubDate>
 </item></channel></rss>"""
 OPML = """<opml version="2.0"><body><outline text="Additional fixture feed"
 xmlUrl="https://fixture.example/extra.xml" /></body></opml>"""
@@ -146,7 +152,14 @@ def run(browser, base, output, offline_audio):
         "https://fixture.example/podcast.xml": PODCAST,
         "https://itunes.apple.com/search": json.dumps({"results": [
             {"collectionName": "Fixture podcast", "artistName": "Fixture producer",
-             "feedUrl": "https://fixture.example/podcast.xml"}
+             "feedUrl": "https://fixture.example/podcast.xml"},
+            {"collectionName": "Blocked fixture podcast", "collectionId": 42,
+             "feedUrl": "https://fixture.example/blocked.xml"},
+            {"collectionName": "Fixture podcast without metadata", "feedUrl": "https://fixture.example/unavailable.xml"}
+        ]}),
+        "https://itunes.apple.com/lookup": json.dumps({"results": [
+            {"kind": "podcast", "trackName": "Blocked fixture podcast"},
+            {"kind": "podcast-episode", "trackName": "Episode from Apple", "releaseDate": "2026-01-04T12:00:00Z"}
         ]}),
         "https://raw.githubusercontent.com/feedrule/indexer/output/topic/retro-gaming/feeds.opml": OPML,
     }
@@ -155,8 +168,14 @@ def run(browser, base, output, offline_audio):
         const networkFetch = window.fetch.bind(window);
         window.fetch = (input, options) => {{
             const url = new URL(input instanceof Request ? input.url : input, location.href);
+            if (['/blocked.xml', '/unavailable.xml'].includes(url.pathname)) return Promise.reject(new TypeError('Feed blocked'));
             const body = fixtureResponses[url.origin + url.pathname];
-            if (body && navigator.onLine) return Promise.resolve(new Response(body));
+            if (body && navigator.onLine) {{
+                if (url.pathname === '/search' && url.hostname === 'itunes.apple.com') {{
+                    window.podcastSearchCount = (window.podcastSearchCount || 0) + 1;
+                }}
+                return Promise.resolve(new Response(body));
+            }}
             if (url.href === 'https://fixture.example/episode.wav') {{
                 return networkFetch('./_test_audio.wav', options);
             }}
@@ -206,14 +225,33 @@ def run(browser, base, output, offline_audio):
     expect(page.locator("html")).to_have_attribute("data-theme", "light")
     page.get_by_role("link", name="Podcasts", exact=True).click()
     expect(layout_button(page, "List view")).to_have_attribute("aria-pressed", "true")
+    podcast_search = page.get_by_role("searchbox", name="Search podcasts")
+    podcast_search.fill("Fixture")
+    podcast_show = page.get_by_role("button", name="Fixture podcast Fixture producer", exact=True)
+    latest = page.locator(".podcast-results .result-row").filter(has=podcast_show).get_by_role("group", name="Latest episode")
+    expect(page.locator(".podcast-columns")).to_be_visible()
+    expect(latest).to_contain_text("Newest fixture episode")
+    expect(latest.locator("time")).to_have_attribute("datetime", "2026-01-03T12:00:00.000Z")
+    expect(page.get_by_text("Episode from Apple", exact=True)).to_be_visible()
+    expect(page.get_by_text("Episode details unavailable", exact=True)).to_be_visible()
     layout_button(page, "Tile view").click()
-    page.get_by_role("searchbox", name="Search podcasts").fill("Fixture")
-    page.get_by_role("button", name="Fixture podcast Fixture producer", exact=True).click()
+    expect(page.locator(".podcast-columns")).to_be_hidden()
+    expect(latest).to_contain_text("Newest fixture episode")
+    podcast_show.click()
     podcast_prompt = prompt_at(page.get_by_role("link", name="Ask ChatGPT about Fixture podcast", exact=True))
     assert 'Podcast: "Fixture podcast"' in podcast_prompt and 'Creator: "Fixture producer"' in podcast_prompt
     episode_prompt = prompt_at(page.get_by_role("link", name="Ask ChatGPT about Fixture episode", exact=True))
     assert 'Episode: "Fixture episode"' in episode_prompt and "brief overview of this podcast episode" in episode_prompt
     assert 'Show notes excerpt: "How the fixture was made."' in episode_prompt
+    page.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'BrowserBack', bubbles:true, cancelable:true}))")
+    expect(podcast_search).to_have_value("Fixture")
+    expect(latest).to_contain_text("Newest fixture episode")
+    searches = page.evaluate("window.podcastSearchCount")
+    page.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'BrowserRefresh', bubbles:true, cancelable:true}))")
+    page.wait_for_function("count => window.podcastSearchCount > count", arg=searches)
+    expect(podcast_search).to_have_value("Fixture")
+    expect(latest).to_contain_text("Newest fixture episode")
+    podcast_show.click()
     page.get_by_role("button", name="Subscribe", exact=True).click()
     expect(page.locator(".result-list")).to_have_css("display", "grid")
     page.get_by_role("button", name="Download Fixture episode").click()

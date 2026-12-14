@@ -4,6 +4,7 @@ import {historyLimit, playbackHistory} from "./history.mjs?v=1";
 import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres, hasStationGenre,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=11";
+import {podcastEpisodes} from "./podcast-episodes.js?v=1";
 import {Player, formatTime} from "./player.js?v=28";
 import {chatConversationUrl, chatExcerpt, chatPrompt} from "./chat-prompts.js?v=1";
 import {tabReordering} from "./navigation.js?v=2";
@@ -21,6 +22,7 @@ const node = (id) => document.getElementById(id);
 const main = node("content");
 const input = node("query");
 const dialog = node("dialog");
+const latestPodcasts = podcastEpisodes(displayDate);
 const askTrack = node("ask-track") || externalLink("Ask ChatGPT about current audio", "#settings", true, "sparkles");
 askTrack.id = "ask-track";
 askTrack.hidden = true;
@@ -1597,11 +1599,25 @@ function signalsPage() {
   if (isPodcast) {
     const local = featuredPodcasts.filter((item) => matches(item, query));
     const results = withLocalResults(local, (item) => libraryKey(item.url));
+    const searching = Boolean(query.trim());
+    const rows = visibleResults(results).map((source) => {
+      const row = feedRow(source);
+      if (searching) row.firstElementChild.after(latestPodcasts.cell(source));
+      return row;
+    });
+    const list = listOf(rows, searching ? "No podcasts matched. You can add a show by its RSS URL." : "Search for a show or add a podcast feed.");
     page.append(featureCollection(section, results, {label:"Featured podcast", remember:true, empty:"Discover podcasts",
       candidates:[...featuredPodcasts, ...library.follows.filter((item) => item.kind === "podcast")]}),
-      heading(query ? "Podcast results" : "Featured podcasts"), statusLine(),
-      listOf(visibleResults(results).map(feedRow), query ? "No podcasts matched. You can add a show by its RSS URL." : "Search for a show or add a podcast feed."));
-    appendLoadMore(page, results.length, Boolean(query.trim()));
+      heading(searching ? "Podcast results" : "Featured podcasts"), statusLine());
+    if (searching && rows.length) {
+      list.classList.add("podcast-results");
+      const columns = element("div", "podcast-columns");
+      columns.setAttribute("aria-hidden", "true");
+      columns.append(element("span", "", "Podcast"), element("span", "", "Latest episode"));
+      page.append(columns);
+    }
+    page.append(list);
+    appendLoadMore(page, results.length, searching);
     return page;
   }
   const showOnline = query.trim().length > 1;
@@ -1784,6 +1800,7 @@ function render() {
     "Loading the directory…" : "The directory is unavailable. Try refreshing the source library in Settings.") : null;
   notice?.setAttribute("role", "status");
   main.replaceChildren(...(notice ? [notice] : []), body);
+  latestPodcasts.show(main, library.settings.relay);
   if (previousResults) {
     const added = [...main.querySelectorAll("[data-result-id]")].find((item) => !previousResults.has(item.dataset.resultId));
     (added || node(focusedControl) || main).focus({preventScroll:!added});
@@ -1849,10 +1866,56 @@ function back() {
   }
 }
 
+async function refreshArticle() {
+  const current = article;
+  const source = detail?.source || followedFeeds().find((feed) =>
+    timelineFeeds.get(libraryKey(feed.url))?.items.some((item) => item.id === current.id));
+  if (!source) return;
+  detailController?.abort();
+  const ticket = new AbortController();
+  detailController = ticket;
+  try {
+    const days = library.settings.signalDays;
+    const feed = await loadFeed(source, detail?.useRelay ?? (library.settings.relay || source.relay), ticket.signal, articleCutoff());
+    if (ticket.signal.aborted || article !== current) return;
+    if (knownFeed(source)) rememberTimelineFeed(libraryKey(source.url), feed, days);
+    if (detail) Object.assign(detail, {feed, days});
+    const updated = feed.items.find((item) => item.id === current.id);
+    if (updated) {
+      article = expandArticle(updated);
+      render();
+      if (history.state?.readerScreen) saveReaderScreen();
+    } else toast("This article is no longer in the publisher feed.");
+  } catch {
+    if (!ticket.signal.aborted && article === current) toast("Couldn’t refresh this article.");
+  }
+}
+
+function navigationKey(command) {
+  if (command === "back") {
+    if (dialog.open) dialog.close();
+    else if (detail || article) back();
+    else history.back();
+  } else if (command === "refresh") {
+    if (!navigator.onLine) toast("Connect to the internet to refresh this view.");
+    else if (article) void refreshArticle();
+    else if (detail?.source.kind === "chip-game") void loadSelectedChipGame(detail);
+    else if (detail && route === "otr") void openOtr(detail.source, false, detail.filter);
+    else if (detail) void openFeed(detail.source, detail.useRelay, false, false, true);
+    else if (onTimeline()) void refreshTimeline(true);
+    else if (route === "signals" && signalSection === "discover" && externalFeeds.length) void findOnline();
+    else if (query.trim() || genre || showAll) {
+      if (route === "podcasts") latestPodcasts.refresh();
+      updateSearch();
+    } else location.reload();
+  }
+}
+
 function saveReaderScreen() {
   const id = history.state?.readerScreen || crypto.randomUUID();
   readerScreens.delete(id);
-  readerScreens.set(id, {route, query, signalSection, podcastSection, otrSection, detail, article, articleReturn, resultLimit,
+  readerScreens.set(id, {route, query, genre, showAll, signalSection, podcastSection, otrSection, chipSection,
+    detail, article, articleReturn, resultLimit, catalogueResults, externalFeeds, catalogueSearchFailed, networkMessage,
     scroll:window.scrollY, focus:document.activeElement?.dataset.resultId || document.activeElement?.dataset.articleId});
   if (readerScreens.size > 24) readerScreens.delete(readerScreens.keys().next().value);
   history.replaceState({...history.state, readerScreen:id}, "");
@@ -1867,12 +1930,18 @@ function pushReaderScreen(parameters) {
 }
 
 function restoreReaderScreen(screen) {
+  searchController?.abort();
+  searchController = null;
+  onlineController?.abort();
+  clearTimeout(searchTimer);
   detailController?.abort();
   timelineController?.abort();
   timelineController = null;
-  ({route, query, signalSection, podcastSection, otrSection, detail, article, articleReturn, resultLimit} = screen);
+  ({route, query, genre, showAll, signalSection, podcastSection, otrSection, chipSection,
+    detail, article, articleReturn, resultLimit, catalogueResults, externalFeeds, catalogueSearchFailed, networkMessage} = screen);
   input.value = detail?.filter ?? query;
-  render();
+  if (!detail && !article && networkMessage.startsWith("Searching") && !catalogueResults.page) updateSearch();
+  else render();
   if (screen.focus) {
     const active = [...main.querySelectorAll("[data-result-id],[data-article-id]")].find((control) =>
       (control.dataset.resultId || control.dataset.articleId) === screen.focus);
@@ -1893,7 +1962,7 @@ function openArticle(item) {
   main.querySelector("h1")?.focus({preventScroll:true});
 }
 
-async function openFeed(source, useRelay = library.settings.relay || (source.kind === "feed" && followedSource(source)?.relay), rememberRelay = false, push = true) {
+async function openFeed(source, useRelay = library.settings.relay || (source.kind === "feed" && followedSource(source)?.relay), rememberRelay = false, push = true, force = false) {
   if (push && detail?.source.url !== source.url) pushReaderScreen({feed:source.url, name:source.title});
   detailController?.abort();
   article = null;
@@ -1901,7 +1970,7 @@ async function openFeed(source, useRelay = library.settings.relay || (source.kin
   const cached = source.kind === "feed" && timelineFeeds.get(key);
   const days = library.settings.signalDays;
   const reusable = cached?.title && (!navigator.onLine || !cached.failed && cached.days >= days && Date.now() - cached.checked <= feedFreshness);
-  if (reusable && !rememberRelay) {
+  if (reusable && !rememberRelay && !force) {
     detail = {source, feed:cached, days:cached.days, useRelay, limit:resultPageSize};
     render();
     if (history.state?.readerScreen) saveReaderScreen();
@@ -1932,13 +2001,13 @@ async function openFeed(source, useRelay = library.settings.relay || (source.kin
   if (history.state?.readerScreen) saveReaderScreen();
 }
 
-async function openOtr(source, push = true) {
+async function openOtr(source, push = true, filter = "") {
   if (push && detail?.source.id !== source.id) pushReaderScreen({otr:source.id, name:source.title});
   detailController?.abort();
   const ticket = new AbortController();
   detailController = ticket;
-  detail = {source, filter:"", limit:resultPageSize};
-  input.value = "";
+  detail = {source, filter, limit:resultPageSize};
+  input.value = filter;
   render();
   window.scrollTo(0,0);
   main.focus({preventScroll:true});
@@ -2873,6 +2942,15 @@ async function toggleFullscreen() {
 }
 
 document.querySelectorAll("[data-icon]").forEach((control) => control.prepend(icon(control.dataset.icon)));
+window.antennaDesktop?.onNavigationKey?.(navigationKey);
+document.addEventListener("keydown", (event) => {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const keys = [event.key, event.code];
+  const command = keys.includes("BrowserBack") ? "back" : keys.includes("BrowserRefresh") ? "refresh" : "";
+  if (!command) return;
+  event.preventDefault();
+  if (!event.repeat) navigationKey(command);
+});
 if (document.fullscreenEnabled) {
   const fullscreen = node("fullscreen");
   fullscreen.hidden = false;
@@ -2924,7 +3002,7 @@ document.addEventListener("click", (event) => {
   if (!link || event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   event.preventDefault();
   if (location.href === link.href) return;
-  if (article || detail && detail.source.kind !== "chip-game") saveReaderScreen();
+  if (article || (detail ? detail.source.kind !== "chip-game" : query.trim())) saveReaderScreen();
   if (window.navigation?.navigate && window.NavigateEvent?.prototype.intercept) {
     const pending = window.navigation.navigate(link.href, {info:{antennaTab:true}});
     void pending.committed.catch(() => {});

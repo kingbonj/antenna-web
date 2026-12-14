@@ -133,6 +133,23 @@ async function createWindow() {
     event.preventDefault();
     window.hide();
   });
+  const sendNavigationKey = (command) => {
+    if (appPage(window.webContents.getURL())) window.webContents.send("antenna:navigation-key", command);
+  };
+  window.on("app-command", (event, command) => {
+    const action = {"browser-backward":"back", "browser-refresh":"refresh"}[command];
+    if (!action) return;
+    event.preventDefault();
+    sendNavigationKey(action);
+  });
+  window.webContents.on("before-input-event", (event, input) => {
+    if (input.alt || input.control || input.meta || input.shift || input.isComposing) return;
+    const keys = [input.key, input.code];
+    const command = keys.includes("BrowserBack") ? "back" : keys.includes("BrowserRefresh") ? "refresh" : "";
+    if (!command) return;
+    event.preventDefault();
+    if (input.type === "keyDown" && !input.isAutoRepeat) sendNavigationKey(command);
+  });
   window.webContents.on("will-navigate", (event, value) => {
     if (appPage(value)) return;
     event.preventDefault();

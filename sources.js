@@ -289,16 +289,20 @@ export async function radioGenres(query, signal) {
   return tags.map(({name}) => typeof name === "string" ? name.trim() : "").filter(Boolean);
 }
 
-export async function podcastSearch(query, signal, page = 1) {
+function podcastCountry() {
   const region = navigator.language.split("-").at(-1);
-  const country = /^[A-Z]{2}$/.test(region) ? region : "GB";
+  return /^[A-Z]{2}$/.test(region) ? region : "GB";
+}
+
+export async function podcastSearch(query, signal, page = 1) {
   const limit = Math.min(page * resultPageSize, 100);
-  const params = new URLSearchParams({term:query, country, media:"podcast", entity:"podcast", limit});
+  const params = new URLSearchParams({term:query, country:podcastCountry(), media:"podcast", entity:"podcast", limit});
   const response = await request(`https://itunes.apple.com/search?${params}`, signal);
   const results = (await response.json()).results;
   const items = results.map((item) => ({
     title: String(item.collectionName || item.trackName || "Podcast"), url: safeUrl(item.feedUrl),
     site: safeUrl(item.collectionViewUrl), image: httpsUrl(item.artworkUrl600 || item.artworkUrl100),
+    appleId: Number.isSafeInteger(item.collectionId) ? item.collectionId : undefined,
     detail: String(item.artistName || ""), kind: "podcast",
   })).filter((item) => item.url);
   return {items, hasMore:results.length === limit && limit < 100};
@@ -410,12 +414,28 @@ function relevantEntries(entries, since, dateOf) {
   return since == null ? entries.slice(0, 125) : entries.filter((entry) => articleIsRecent(dateOf(entry), since));
 }
 
-function parseFeed(payload, address, since) {
+function latestEpisode(entries, titleOf, dateOf) {
+  let latest = null;
+  let latestTime = -Infinity;
+  for (const entry of entries) {
+    const date = String(dateOf(entry) || "").trim().replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/, "$1T$2Z");
+    const time = Date.parse(date);
+    if (latest && (!Number.isFinite(time) || time <= latestTime)) continue;
+    const title = String(titleOf(entry) || "").trim().replace(/\s+/g, " ").slice(0, 220) || "Untitled episode";
+    latest = {title, date:Number.isFinite(time) ? date : ""};
+    if (Number.isFinite(time)) latestTime = time;
+  }
+  return latest;
+}
+
+function parseFeed(payload, address, since, episodeSummary) {
   if (payload.trimStart().startsWith("{")) {
     const feed = JSON.parse(payload);
     if (!String(feed.version).startsWith("https://jsonfeed.org/version/")) throw new Error("Unsupported JSON feed");
+    const entries = feed.items || [];
+    if (episodeSummary) return latestEpisode(entries, (item) => item.title, (item) => item.date_published);
     const title = feed.title || new URL(address).hostname;
-    return {title, items: relevantEntries(feed.items || [], since, (item) => item.date_published || item.date_modified).map((item) => article({
+    return {title, items: relevantEntries(entries, since, (item) => item.date_published || item.date_modified).map((item) => article({
       id:item.id, title:item.title, link:item.url || item.external_url, date:item.date_published || item.date_modified,
       content:item.content_html || (item.content_text || "").replaceAll("&","&amp;").replaceAll("<","&lt;"),
       image:item.image || item.banner_image || item.attachments?.find((file) => file.mime_type?.startsWith("image/"))?.url,
@@ -430,6 +450,8 @@ function parseFeed(payload, address, since) {
   if (!channel) throw new Error("Missing feed channel");
   const title = child(channel, "title")?.textContent?.trim() || new URL(address).hostname;
   const nodes = feedElements(kind === "rdf" ? root : channel, new Set([kind === "feed" ? "entry" : "item"]));
+  if (episodeSummary) return latestEpisode(nodes, (node) => child(node, "title")?.textContent,
+    (node) => (child(node, "pubdate") || child(node, "published") || child(node, "date"))?.textContent);
   const dateOf = (node) => (child(node, "pubdate") || child(node, "published") || child(node, "updated") || child(node, "date"))?.textContent;
   return {title, items: relevantEntries(nodes, since, dateOf).map((node) => {
     const enclosure = [...node.children].find((item) =>
@@ -448,12 +470,12 @@ function parseFeed(payload, address, since) {
   })};
 }
 
-export async function loadFeed(source, useRelay, signal, since) {
+async function retrieveFeed(source, useRelay, signal, since, episodeSummary = false) {
   const direct = httpsUrl(source.url) || httpsUrl(source.url.replace(/^http:/, "https:"));
   try {
     if (!direct) throw new Error("Missing HTTPS endpoint");
     const response = await request(direct, signal);
-    return parseFeed(await response.text(), response.url || direct, since);
+    return parseFeed(await response.text(), response.url || direct, since, episodeSummary);
   } catch (error) {
     if (!useRelay || signal?.aborted) throw error;
   }
@@ -461,12 +483,32 @@ export async function loadFeed(source, useRelay, signal, since) {
   const response = await request(`https://api.rss2json.com/v1/api.json?${params}`, signal);
   const feed = await response.json();
   if (feed.status !== "ok") throw new Error("The feed relay is unavailable");
+  if (episodeSummary) return latestEpisode(feed.items || [], (item) => item.title, (item) => item.pubDate);
   const title = feed.feed?.title || source.title;
   return {title, items: relevantEntries(feed.items || [], since, (item) => item.pubDate).map((item) => article({
     id:item.guid, title:item.title, link:item.link, date:item.pubDate, content:item.content || item.description,
     media:item.enclosure?.type?.startsWith("audio/") || /\.(mp3|m4a|aac)(?:$|[?#])/i.test(item.enclosure?.link || "") ? item.enclosure.link : "",
     image:item.thumbnail || (item.enclosure?.type?.startsWith("image/") ? item.enclosure.link : ""),
   }, source.url, title, since != null))};
+}
+
+export function loadFeed(source, useRelay, signal, since) {
+  return retrieveFeed(source, useRelay, signal, since);
+}
+
+export async function loadLatestPodcastEpisode(source, useRelay, signal) {
+  try {
+    return await retrieveFeed(source, useRelay, signal, undefined, true);
+  } catch (error) {
+    if (!source.appleId || signal.aborted) throw error;
+  }
+  const params = new URLSearchParams({id:source.appleId, country:podcastCountry(), entity:"podcastEpisode", limit:1, sort:"recent"});
+  const response = await request(`https://itunes.apple.com/lookup?${params}`, signal);
+  const {results} = await response.json();
+  const episode = latestEpisode(results.filter((item) => item.kind === "podcast-episode"),
+    (item) => item.trackName, (item) => item.releaseDate);
+  if (!episode) throw new Error("No episode details are available");
+  return episode;
 }
 
 async function indexFile(url, signal, allowMissing = false) {
