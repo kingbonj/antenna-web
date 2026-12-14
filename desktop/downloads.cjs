@@ -40,6 +40,7 @@ function createDownloadStore(folder) {
 
   return {
     openFolder:() => checkedFolder(true),
+    has:async (id) => Boolean((await find(id)).length),
     async save({id, title, extension, bytes}) {
       if (!ArrayBuffer.isView(bytes) || !bytes.byteLength || bytes.byteLength > limit || !Object.hasOwn(audioTypes, extension)) {
         throw new Error("Invalid audio download");

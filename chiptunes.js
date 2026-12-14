@@ -162,7 +162,7 @@ function gamePageItems(entries) {
 export async function loadChipGame(game, signal) {
   const path = game.cataloguePath;
   const cache = await globalThis.caches?.open("antenna-chip-game-pages-v1").catch(() => null);
-  const key = new URL(`./data/chip-game?${new URLSearchParams({path})}`, import.meta.url);
+  const key = new URL(`./data/chip-game?${new URLSearchParams({path})}`, document.baseURI);
   if (navigator.onLine && Date.now() >= retryLiveCatalogueAfter) {
     try {
       const listing = await catalogueJson("browse", {path}, signal);
@@ -296,7 +296,7 @@ async function resolveSavedMidi(track, signal) {
 
 function runChipWorker(message, signal, transfer = [], onProgress) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("./chip-worker.js?v=7", import.meta.url), {type:"module"});
+    const worker = new Worker(new URL("./chip-worker.js?v=8", import.meta.url), {type:"module"});
     const timeout = message.format === "mp3" ? 90000 : message.engine === "midi" ? 55000 : 35000;
     let timer;
     function watchProgress() {
@@ -317,6 +317,16 @@ function runChipWorker(message, signal, transfer = [], onProgress) {
         watchProgress();
         onProgress?.(data.progress);
       } else if (data.error) finish(new Error(data.error));
+      else if (data.stream) {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        resolve({stream:{duration:data.duration, pull:() => worker.postMessage({pull:true}), close:() => worker.terminate(),
+          listen(listener) {
+            worker.onmessage = (event) => listener(event.data);
+            worker.onerror = () => listener({error:"Chiptune playback stopped"});
+          },
+        }});
+      }
       else finish(null, {
         audio:new Blob([new Uint8Array(data.buffer, 0, data.size)], {type:data.type}), limited:data.limited, estimated:data.estimated,
       });
@@ -328,10 +338,10 @@ function runChipWorker(message, signal, transfer = [], onProgress) {
   });
 }
 
-export async function decodeChip(track, signal, format = "wav", onProgress) {
+export async function decodeChip(track, signal, format = "wav", onProgress, progressive = false) {
   const url = track.lookupMidi ? await resolveSavedMidi(track, signal || AbortSignal.timeout(18000)) : track.url;
   const sidPath = /^High Voltage SID Collection\/(.+\.sid)$/i.exec(track.cataloguePath)?.[1];
-  return runChipWorker({urls:chipAudioUrls(url), engine:track.engine, sidPath, format}, signal, [], onProgress);
+  return runChipWorker({urls:chipAudioUrls(url), engine:track.engine, sidPath, format, progressive}, signal, [], onProgress);
 }
 
 export async function convertChipWav(audio, onProgress) {

@@ -1,5 +1,5 @@
 const cachePrefix = "antenna-web-shell-";
-const shell = cachePrefix + "v47";
+const shell = cachePrefix + "v48";
 const downloads = "antenna-web-downloads-v1";
 const artwork = "antenna-web-featured-artwork-v1";
 const soundFonts = "antenna-web-soundfonts-v1";
@@ -8,22 +8,23 @@ const artworkDirectory = new URL("./assets/featured/", self.registration.scope).
 const chipCatalogue = new URL("./data/chip-catalogue.json?v=2", self.registration.scope).href;
 const chipGameListings = new URL("./data/chip-game-listings.json?v=1", self.registration.scope).href;
 const midiSoundFont = new URL("./vendor/timgm6mb/TimGM6mb.sf2?v=1", self.registration.scope).href;
-const appEntry = "./app.js?v=41";
+const appEntry = "./releases/9f04e27a998e4214/app.js?v=42";
+const modulePath = appEntry.slice(0, appEntry.lastIndexOf("/") + 1);
 const build = new URL(appEntry, self.location.href).searchParams.get("v");
 const indexPage = `./index.html?v=${build}`;
 const appPages = new Set([new URL(self.registration.scope).pathname, new URL(indexPage, self.registration.scope).pathname]);
+const directories = new Set(["stations", "podcasts", "feeds"].map((kind) =>
+  new URL(`./data/${kind}.json`, self.registration.scope).href));
 const resources = [
-  indexPage, "./styles.css?v=23", appEntry, "./artwork.js?v=1", "./updates.js?v=2", "./notifications.js?v=2", "./offline.js?v=3", "./navigation.js?v=1",
-  "./ui.js?v=9", "./player.js?v=26", "./history.mjs?v=1", "./radio-metadata.js?v=1", "./sources.js?v=10", "./chiptunes.js?v=11", "./chip-worker.js?v=7", "./manifest.webmanifest", "./chat-prompts.js?v=1",
+  indexPage, appEntry, ...["styles.css?v=24", "artwork.js?v=1", "updates.js?v=3", "notifications.js?v=2",
+    "offline.js?v=4", "navigation.js?v=2", "ui.js?v=10", "player.js?v=27", "history.mjs?v=1", "radio-metadata.js?v=1",
+    "sources.js?v=10", "chiptunes.js?v=12", "chat-prompts.js?v=1", "library.js?v=1", "chip-playback.js?v=1",
+    "chip-worker.js?v=8"].map((name) => modulePath + name),
   "./vendor/lamejs/lamejs.mjs",
-  "./data/stations.json", "./data/feeds.json", "./data/podcasts.json",
-  "./assets/icon-192.png?v=2", "./assets/icon-512.png?v=2", "./assets/icon-maskable.png", "./assets/apple-touch-icon.png",
-  "./assets/dm-sans.ttf", "./assets/instrument-serif.ttf",
-  ...["general_tower","general_signal","general_vinyl","ambient","jazz","electronic","rock","classical",
-    "country","radio","pop","talk","general_headphones","soul","hiphop","chip-featured","otr-featured","podcast-featured",
-    "signals-featured"].map((kind) => `./assets/${kind}.webp`),
+  "./manifest.webmanifest", "./assets/icon-192.png?v=2", "./assets/radio.webp", "./assets/general_headphones.webp", "./assets/dm-sans.ttf",
 ];
 const urls = new Set(resources.map((resource) => new URL(resource, self.registration.scope).href));
+const readyClients = new Set();
 
 self.addEventListener("install", (event) => {
   const requests = resources.map((url) => new Request(url, {cache:"reload"}));
@@ -38,7 +39,21 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("message", (event) => {
   if (event.data === "app-build") event.ports[0]?.postMessage(build);
+  if (event.data?.build === build && event.source?.id) {
+    readyClients.add(event.source.id);
+    event.waitUntil(pruneShells());
+  }
 });
+
+async function pruneShells() {
+  const windows = (await self.clients.matchAll({type:"window", includeUncontrolled:true}))
+    .filter(({url}) => url.startsWith(self.registration.scope));
+  if (windows.length && windows.every(({id}) => readyClients.has(id))) {
+    const entries = (await caches.keys()).filter((key) => key.startsWith(cachePrefix) && key !== shell);
+    // Retain the preceding shell for workers that finish after their window reloads.
+    await Promise.all(entries.slice(0, -1).map((key) => caches.delete(key)));
+  }
+}
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
@@ -55,11 +70,7 @@ self.addEventListener("notificationclick", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil((async () => {
-    const entries = await caches.keys();
-    await Promise.all(entries.filter((key) => key.startsWith(cachePrefix) && key !== shell).map((key) => caches.delete(key)));
-    await self.clients.claim();
-  })());
+  event.waitUntil(self.clients.claim());
 });
 
 self.addEventListener("fetch", (event) => {
@@ -74,14 +85,18 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(navigate(request));
   } else if (request.destination === "image" && request.url.startsWith(artworkDirectory) && /^[a-z0-9-]+\.webp$/.test(request.url.slice(artworkDirectory.length))) {
     event.respondWith(serveArtwork(request));
-  } else if (urls.has(request.url)) {
-    event.respondWith(asset(request));
-  } else if (request.url === chipCatalogue || request.url === chipGameListings) {
-    event.respondWith(asset(request, shell, true));
   } else if (request.url === midiSoundFont) {
     event.respondWith(asset(request, soundFonts, true));
+  } else if (urls.has(request.url) || request.url === chipCatalogue || request.url === chipGameListings || runtimeAsset(request)) {
+    event.respondWith(asset(request, shell, !urls.has(request.url)));
   }
 });
+
+function runtimeAsset(request) {
+  if (request.cache === "no-store" || !request.url.startsWith(self.registration.scope)) return false;
+  const path = request.url.slice(self.registration.scope.length).split("?", 1)[0];
+  return /^(?:releases\/|vendor\/|assets\/|data\/)/.test(path) || /\.(?:m?js|css)$/.test(path);
+}
 
 async function serveDownload(request) {
   const cache = await caches.open(downloads);
@@ -113,6 +128,13 @@ async function asset(request, cacheName = shell, cacheOnDemand = false) {
   const cache = await caches.open(cacheName);
   const cached = await cache.match(request);
   if (cached) return cached;
+  if (cacheName === shell && (request.destination === "script" || request.destination === "worker" || request.destination === "style" ||
+      directories.has(request.url) || /\.(?:m?js|css|wasm)$/.test(new URL(request.url).pathname))) {
+    for (const key of (await caches.keys()).filter((key) => key !== shell && key.startsWith(cachePrefix)).reverse()) {
+      const old = await caches.match(request, {cacheName:key});
+      if (old) return old;
+    }
+  }
   const response = await fetch(request);
   if (cacheOnDemand && response.ok) await cache.put(request, response.clone()).catch(() => {});
   return response;

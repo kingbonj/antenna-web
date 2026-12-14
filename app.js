@@ -1,18 +1,19 @@
-import {button, element, icon, image} from "./ui.js?v=9";
+import {button, element, icon, image} from "./ui.js?v=10";
 import {bannerArtwork, cacheUncontrolledArtwork} from "./artwork.js?v=1";
 import {historyLimit, playbackHistory} from "./history.mjs?v=1";
 import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres, hasStationGenre,
   matchesStation, radioSearch, radioGenres, podcastSearch, loadFeed, onlineFeeds, otrArchive, otrFeatured,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=10";
-import {Player, formatTime} from "./player.js?v=26";
+import {Player, formatTime} from "./player.js?v=27";
 import {chatConversationUrl, chatExcerpt, chatPrompt} from "./chat-prompts.js?v=1";
-import {tabReordering} from "./navigation.js?v=1";
-import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
-  fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder} from "./offline.js?v=3";
-import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
+import {tabReordering} from "./navigation.js?v=2";
+import {legacyLibrary, readLibrary, updateLibrary, watchLibrary, recentFeeds, storeRecentFeed} from "./library.js?v=1";
+import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork, hasEpisode, protectDownloads,
+  fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder, pendingDownload, stageDownload} from "./offline.js?v=4";
+import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=3";
 import {notificationPermission, requestNotifications, sendNotification} from "./notifications.js?v=2";
 import {chipPlayerSource, chipFeatured, searchChips, matchesChip, chipGame, gameForChip, loadChipGame,
-  restoreChipTrack, decodeChip, convertChipWav} from "./chiptunes.js?v=11";
+  restoreChipTrack, decodeChip, convertChipWav} from "./chiptunes.js?v=12";
 
 const node = (id) => document.getElementById(id);
 const main = node("content");
@@ -36,16 +37,11 @@ const feedFreshness = 300000;
 const quickGenres = ["Jazz","Chill","Rock","Electronic","Classical","Talk"]
   .map((name) => stationGenres.find(({label}) => label === name));
 const asset = (file) => `./assets/${file}.webp`;
-const storageKey = "antenna-library-v1";
 const hostedAntenna = "https://kingbonj.github.io/antenna-web/";
 const project = "https://github.com/kingbonj/antenna-web";
 const appBuild = new URL(import.meta.url).searchParams.get("v");
 
-function restore() {
-  try { return JSON.parse(localStorage.getItem(storageKey) || "{}") || {}; } catch { return {}; }
-}
-
-const stored = restore();
+const stored = legacyLibrary();
 function signalDays(value) {
   return Number.isSafeInteger(value) && value > 0 ? value : defaultSignalDays;
 }
@@ -56,15 +52,19 @@ function navigationSettingsOf(value) {
     landing:typeof value?.landing === "string" && Object.hasOwn(routes, value.landing) ? value.landing : "stations"};
 }
 
+function librarySettings(value) {
+  return {theme:"dark", accent:"amber", volume:0.8, relay:false, ...value,
+    views:{...value?.views}, featured:{...value?.featured}, artwork:{...value?.artwork},
+    signalDays:signalDays(value?.signalDays), navigation:navigationSettingsOf(value?.navigation)};
+}
+
 const library = {
   favorites:Array.isArray(stored.favorites) ? stored.favorites : [],
   history:playbackHistory(stored),
   follows:Array.isArray(stored.follows) ? stored.follows : [],
   saved:Array.isArray(stored.saved) ? stored.saved : [],
   downloads:currentDownloads(Array.isArray(stored.downloads) ? stored.downloads : []),
-  settings:{theme:"dark", accent:"amber", volume:0.8, relay:false, ...stored.settings,
-    views:{...stored.settings?.views}, featured:{...stored.settings?.featured}, artwork:{...stored.settings?.artwork},
-    signalDays:signalDays(stored.settings?.signalDays), navigation:navigationSettingsOf(stored.settings?.navigation)},
+  settings:librarySettings(stored.settings),
 };
 const notificationKey = "antenna-desktop-notifications";
 const chatConversationKey = "antenna-chatgpt-conversation";
@@ -83,6 +83,7 @@ let otrSection = "discover";
 let chipSection = "discover";
 let signalSection = "timeline";
 const timelineFeeds = new Map();
+const catalogueStatus = {stations:"loading", podcasts:"loading", feeds:"loading"};
 let resultLimit = resultPageSize;
 let timelineController;
 let stations = [];
@@ -97,6 +98,8 @@ let externalFeeds = [];
 let detail = null;
 let article = null;
 let articleReturn;
+const readerScreens = new Map();
+let traversedURL;
 let networkMessage = "";
 let searchController;
 let searchTimer;
@@ -112,56 +115,51 @@ let openingDownloadFolder = false;
 let chipConversion = null;
 const updateState = {app:{busy:false, message:"", build:null}, catalogue:{busy:false, message:""}};
 const workerRegistration = navigator.serviceWorker?.register("./sw.js", {updateViaCache:"none"}).catch(() => null);
-const tabOrder = tabReordering(node("navigation"), () => library.settings.navigation.order, (order, moved) => {
-  library.settings.navigation.order = order;
-  save({navigationKey:"order"});
-  toast(`${routes[moved]} moved to position ${order.indexOf(moved) + 1}.`);
+function reportShellBuild() { navigator.serviceWorker?.controller?.postMessage({build:appBuild}); }
+navigator.serviceWorker?.addEventListener("controllerchange", reportShellBuild);
+reportShellBuild();
+const tabOrder = tabReordering(node("navigation"), () => library.settings.navigation.order, async (order, moved) => {
+  if (await saveSetting("navigation", order, "order")) toast(`${routes[moved]} moved to position ${order.indexOf(moved) + 1}.`);
 });
 
-function save({featureKey, artworkKey, favorites = false, history = false, navigationKey} = {}) {
+function applyLibrary(snapshot) {
+  for (const field of ["favorites", "follows", "saved"]) library[field] = Array.isArray(snapshot[field]) ? snapshot[field] : [];
+  library.history = playbackHistory(snapshot);
+  library.settings = librarySettings(snapshot.settings);
+}
+
+async function commitLibrary(change) {
   try {
-    const {recent, ...current} = restore();
-    library.history = playbackHistory({...current, recent});
-    if (!favorites && Array.isArray(current.favorites)) library.favorites = current.favorites;
-    const featured = {...current.settings?.featured};
-    if (featureKey) {
-      if (library.settings.featured[featureKey]) featured[featureKey] = library.settings.featured[featureKey];
-      else delete featured[featureKey];
-    }
-    library.settings.featured = featured;
-    const artwork = {...current.settings?.artwork};
-    if (artworkKey) {
-      if (library.settings.artwork[artworkKey]) artwork[artworkKey] = library.settings.artwork[artworkKey];
-      else delete artwork[artworkKey];
-    }
-    library.settings.artwork = artwork;
-    const navigation = navigationKey ? {...current.settings?.navigation, [navigationKey]:library.settings.navigation[navigationKey]} :
-      current.settings?.navigation;
-    library.settings.navigation = navigationSettingsOf(navigation);
-    if (!history) library.settings.signalDays = signalDays(current.settings?.signalDays);
-    const next = featureKey || artworkKey || history || navigationKey ? {...library, ...current,
-      settings:{...library.settings, ...current.settings, featured, artwork, signalDays:library.settings.signalDays}} :
-      favorites ? {...library, ...current, favorites:library.favorites} : library;
-    localStorage.setItem(storageKey, JSON.stringify({...next, settings:{...next.settings, navigation}}));
+    const snapshot = await updateLibrary(change);
+    if (!snapshot) return false;
+    applyLibrary(snapshot);
+    return true;
   } catch {
-    toast("Browser storage is full or unavailable.");
+    toast("Couldn’t save the library change. Browser storage may be full or unavailable.");
+    return false;
   }
 }
 
-function changePlaybackHistory(update) {
-  try {
-    const {recent, ...current} = restore();
+function saveSetting(field, value, key) {
+  return commitLibrary((current) => {
+    const settings = {...current.settings};
+    if (key === undefined) settings[field] = value;
+    else {
+      settings[field] = {...settings[field]};
+      if (value === undefined) delete settings[field][key];
+      else settings[field][key] = value;
+    }
+    return {...current, settings};
+  });
+}
+
+async function changePlaybackHistory(update) {
+  const saved = await commitLibrary(({recent, ...current}) => {
     const history = update(playbackHistory({...current, recent}));
-    if (!history) return false;
-    const settings = current.settings ?? {...library.settings, navigation:undefined};
-    localStorage.setItem(storageKey, JSON.stringify({...library, ...current, history, settings}));
-    library.history = history;
-    if (route === "history") render();
-    return true;
-  } catch {
-    toast("Couldn’t update playback history.");
-    return false;
-  }
+    return history && {...current, history};
+  });
+  if (saved && route === "history") render();
+  return saved;
 }
 
 function recordPlayback(track, song, firstStationEntry) {
@@ -218,7 +216,11 @@ function updateNowPlaying(track, playing, requestedChip) {
     row.dataset.playing = String(active);
     row.dataset.loading = String(loading);
     const control = row.querySelector("[data-play-title]");
-    if (control) control.setAttribute("aria-label", `${loading ? "Cancel loading" : active ? "Pause" : "Play"} ${control.dataset.playTitle}`);
+    if (control) {
+      const action = loading ? "Cancel loading" : active ? "Pause" : control.dataset.playLabel || "Play";
+      const description = control.dataset.playDetail ? ` ${control.dataset.playDetail}` : "";
+      control.setAttribute("aria-label", `${action} ${control.dataset.playTitle}${description}`);
+    }
     if (control?.classList.contains("hero-play")) {
       control.firstElementChild.replaceWith(icon(loading ? "close" : active ? "pause" : "play"));
       control.lastElementChild.textContent = loading ? "Cancel loading" : active ? "Pause" : control.dataset.playLabel;
@@ -238,15 +240,12 @@ const player = new Player({
   changed:updateNowPlaying, notify:toast, downloaded:(id) => library.downloads.find((item) => item.id === id),
   copy:(track) => copyLink(itemLink(track)), favorite:(track) => toggleFavorite(track),
   played:recordPlayback,
-  remember:(volume) => {
-    library.settings.volume = volume;
-    save();
-  },
+  remember:(volume) => void saveSetting("volume", volume),
 });
 askTrack.addEventListener("click", (event) => {
   const track = player.track;
   if (!track) return;
-  openChatPrompt(event, promptFor(track, {song:player.currentSong, duration:player.audio.duration}));
+  openChatPrompt(event, promptFor(track, {song:player.currentSong, duration:player.duration}));
 });
 
 function sameFavorite(item, track) {
@@ -255,14 +254,15 @@ function sameFavorite(item, track) {
 
 function isFavorite(track) { return library.favorites.some((item) => sameFavorite(item, track)); }
 
-function toggleFavorite(track) {
-  const current = restore().favorites;
-  if (Array.isArray(current)) library.favorites = current;
-  const already = isFavorite(track);
-  library.favorites = already ? library.favorites.filter((item) => !sameFavorite(item, track)) : [track, ...library.favorites];
-  save({favorites:true});
+async function toggleFavorite(track) {
+  const saved = await commitLibrary((current) => {
+    const favorites = Array.isArray(current.favorites) ? current.favorites : [];
+    return {...current, favorites:favorites.some((item) => sameFavorite(item, track)) ?
+      favorites.filter((item) => !sameFavorite(item, track)) : [track, ...favorites]};
+  });
+  if (!saved) return;
   render();
-  toast(already ? "Removed from favorites" : "Added to favorites");
+  toast(isFavorite(track) ? "Added to favorites" : "Removed from favorites");
 }
 
 function sourceOf(row, kind) {
@@ -291,6 +291,7 @@ function applyCatalogue(records) {
   stations = [...addedStations.filter(({url}) => !bundledUrls.has(url)), ...records.stations];
   featuredPodcasts = records.podcasts;
   directory = records.feeds;
+  for (const category of Object.keys(catalogueStatus)) catalogueStatus[category] = "ready";
 }
 
 function followedSource(source) {
@@ -299,19 +300,25 @@ function followedSource(source) {
 
 function knownFeed(source) { return Boolean(followedSource(source)); }
 
-function toggleFollow(source) {
-  const followed = knownFeed(source);
+async function toggleFollow(source) {
+  const opened = detail;
   const subscription = detail?.source === source && detail.rememberRelay ? {...source, relay:true} : source;
-  library.follows = followed ? library.follows.filter((feed) =>
-    libraryKey(feed.url) !== libraryKey(source.url) || feed.kind !== source.kind) : [subscription, ...library.follows];
-  save();
+  const key = libraryKey(source.url);
+  const same = (feed) => libraryKey(feed.url) === key && feed.kind === source.kind;
+  const saved = await commitLibrary((current) => {
+    const follows = Array.isArray(current.follows) ? current.follows : [];
+    return {...current, follows:follows.some(same) ? follows.filter((feed) => !same(feed)) : [subscription, ...follows]};
+  });
+  if (!saved) return;
+  const following = knownFeed(source);
   if (source.kind === "feed") {
-    const key = libraryKey(source.url);
-    if (followed) timelineFeeds.delete(key);
-    else if (detail?.source === source && detail.feed) timelineFeeds.set(key, {...detail.feed, days:detail.days, checked:Date.now()});
+    if (!following) {
+      timelineFeeds.delete(key);
+      void storeRecentFeed(key, null).catch(console.error);
+    } else if (opened?.source === source && opened.feed) rememberTimelineFeed(key, opened.feed, opened.days);
   }
   render();
-  toast(followed ? "Unfollowed" : source.kind === "podcast" ? "Subscribed" : "Feed followed");
+  toast(!following ? "Unfollowed" : source.kind === "podcast" ? "Subscribed" : "Feed followed");
 }
 
 function itemLink(item) {
@@ -380,12 +387,17 @@ function viewSwitch() {
   group.setAttribute("role", "group");
   group.setAttribute("aria-label", "View layout");
   for (const [view, label] of [["list","List view"],["tiles","Tile view"]]) {
-    const control = action(view, label, () => {
+    const control = action(view, label, async () => {
       if (pageView() === view) return;
-      library.settings.views[route] = view;
-      main.dataset.view = view;
-      for (const option of group.children) option.setAttribute("aria-pressed", String(option === control));
-      save();
+      const page = route;
+      if (!await saveSetting("views", view, page) || page !== route || !control.isConnected) return;
+      const change = () => {
+        main.dataset.view = pageView();
+        for (const option of group.children) option.setAttribute("aria-pressed", String(option === control));
+      };
+      if (document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        document.startViewTransition(change);
+      } else change();
     }, {pressed:pageView() === view});
     control.id = `view-${view}`;
     group.append(control);
@@ -464,10 +476,8 @@ function chooseBannerArtwork(key, original) {
     choices.children[previous]?.focus();
   }, {className:"button small outlined"});
 
-  function choose(id) {
-    if (id) library.settings.artwork[key] = id;
-    else delete library.settings.artwork[key];
-    save({artworkKey:key});
+  async function choose(id) {
+    if (!await saveSetting("artwork", id || undefined, key)) return;
     render();
     dialog.close();
   }
@@ -575,10 +585,9 @@ function chooseFeatured(key, items, remember, active, searchOnline) {
       void searchFeaturedCatalogue(search.value.trim(), page + 1);
     }
   }, {className:"button small outlined"});
-  function commit(item) {
-    if (item) library.settings.featured[key] = {id:featureId(item), ...(remember ? {item} : {})};
-    else delete library.settings.featured[key];
-    save({featureKey:key});
+  async function commit(item) {
+    const featured = item ? {id:featureId(item), ...(remember ? {item} : {})} : undefined;
+    if (!await saveSetting("featured", featured, key)) return;
     query = input.value = "";
     genre = null;
     showAll = false;
@@ -671,7 +680,7 @@ function featureCollection(section, items, {label, empty, defaultItem, remember 
   const [artwork, className] = featureLooks[route];
   const art = asset(artwork);
   const searchOnline = section === "discover" ? featureSearches[route] : null;
-  const change = (candidates.length || items.length || searchOnline || (!compact && pinned)) ? button(compact ? "Feature a result" : "Change item",
+  const change = (candidates.length || items.length || searchOnline || (!compact && pinned)) ? button(compact ? "Feature a search result" : "Change featured item",
     () => chooseFeatured(key, [...items, ...candidates, pinned], remember, item, searchOnline),
     {symbol:"list", title:compact ? "Feature a search result" : "Change featured item", className:"button small feature-change"}) : null;
   if (compact) return change || document.createDocumentFragment();
@@ -690,7 +699,7 @@ function featureCollection(section, items, {label, empty, defaultItem, remember 
     const play = button(playLabel, () => player.select(item, queue.some((entry) => featureId(entry) === featureId(item)) ? queue : [item, ...queue]),
       {symbol:"play",className:"button primary hero-play"});
     play.dataset.playLabel = playLabel;
-    play.dataset.playTitle = `featured ${item.kind === "chip" ? "track" : "episode"} ${item.title}`;
+    play.dataset.playTitle = item.title;
     actions = [play, item.kind === "chip" || item.otr ? favoriteAction(item, play.dataset.playTitle) : null];
   }
   const coverUrl = item === defaultItem && defaultItem?.kind === "radio" ? "" : httpsUrl(item.image);
@@ -714,7 +723,7 @@ function stationCard(station, queue, useArtwork = false) {
   area.dataset.resultId = station.id;
   area.type = "button";
   area.dataset.playTitle = station.title;
-  area.setAttribute("aria-label", `Play ${station.title}`);
+  if (station.detail) area.dataset.playDetail = station.detail;
   area.addEventListener("click", () => player.select(station, queue));
   const artwork = element("div", "card-art");
   const displayed = useArtwork ? "" : station.image;
@@ -725,7 +734,7 @@ function stationCard(station, queue, useArtwork = false) {
   glyph.append(icon("play"), icon("pause"));
   artwork.append(glyph);
   const copy = element("span", "card-copy");
-  copy.append(element("strong", "", station.title), element("small", "", station.detail));
+  copy.append(element("strong", "", station.title), " ", element("small", "", station.detail));
   area.append(artwork, copy);
   const controls = element("div", "card-actions");
   controls.append(action("star", `${isFavorite(station) ? "Remove" : "Save"} ${station.title} ${isFavorite(station) ? "from" : "to"} favorites`,
@@ -979,9 +988,9 @@ function radioPage() {
 function historyPage() {
   const page = document.createDocumentFragment();
   const clear = button("Clear history", () => {
-    const confirm = button("Clear history", () => {
+    const confirm = button("Clear history", async () => {
       dialog.close();
-      if (changePlaybackHistory(() => [])) {
+      if (await changePlaybackHistory(() => [])) {
         main.focus({preventScroll:true});
         toast("Playback history cleared");
       }
@@ -1419,7 +1428,7 @@ async function refreshTimeline(force = false) {
       const key = libraryKey(source.url);
       try {
         const feed = await loadFeed(source, library.settings.relay || source.relay, ticket.signal, since);
-        if (!ticket.signal.aborted) timelineFeeds.set(key, {...feed, days, checked:Date.now()});
+        if (!ticket.signal.aborted) rememberTimelineFeed(key, feed, days);
       } catch {
         if (!ticket.signal.aborted) timelineFeeds.set(key, {items:[], ...timelineFeeds.get(key), checked:Date.now(), failed:true});
       }
@@ -1429,6 +1438,13 @@ async function refreshTimeline(force = false) {
   if (timelineController !== ticket) return;
   timelineController = null;
   if (onTimeline()) render();
+}
+
+function rememberTimelineFeed(key, feed, days) {
+  const checked = Date.now();
+  const record = {...feed, days, checked, refreshed:checked};
+  timelineFeeds.set(key, record);
+  void storeRecentFeed(key, record).catch(console.error);
 }
 
 function selectSignalsSection(value) {
@@ -1462,19 +1478,23 @@ function signalsTimeline() {
   refresh.id = "timeline-refresh";
   refresh.setAttribute("aria-disabled", String(Boolean(timelineController) || !navigator.onLine));
   const failures = loaded.filter(({failed}) => failed).length;
-  const message = !navigator.onLine ? "You’re offline. Showing articles already loaded." :
+  const lastRefresh = Math.max(0, ...loaded.map((record) => record.refreshed || 0));
+  const freshness = lastRefresh ? `Last refreshed ${new Intl.DateTimeFormat(undefined,
+    {dateStyle:"medium", timeStyle:"short"}).format(lastRefresh)}.` : "";
+  const message = !navigator.onLine ? (loaded.length ? "You’re offline. Showing articles already loaded." : "Connect to load your followed feeds.") :
     timelineController ? "Refreshing followed feeds…" : failures ?
       `${failures} ${failures === 1 ? "feed" : "feeds"} couldn’t load.` : "";
   const status = element("p", "status-line", message);
   status.hidden = !message;
   status.setAttribute("role", "status");
   section.append(heading(query ? "Search results" : "Latest articles", refresh), status);
+  if (freshness) section.append(element("p", "status-line subtle", freshness));
   if (unique.length) {
     const list = listOf(visibleResults(unique).map((item) => articleRow(expandArticle(item), true)));
     list.classList.add("timeline-list");
     section.append(list);
     appendLoadMore(section, unique.length);
-  } else if (!timelineController) {
+  } else if (!timelineController && (navigator.onLine || loaded.length)) {
     section.append(blank(query ? "No articles match this search." : "No articles from your followed feeds are within your article history."));
   }
   return section;
@@ -1701,7 +1721,12 @@ function render() {
   const view = pageView();
   if (view) main.dataset.view = view;
   else delete main.dataset.view;
-  main.replaceChildren(body);
+  const category = {stations:"stations", podcasts:"podcasts", signals:"feeds"}[route];
+  const directoryPending = category && catalogueStatus[category] !== "ready" && !detail && !article;
+  const notice = directoryPending ? element("p", "status-line subtle", catalogueStatus[category] === "loading" ?
+    "Loading the directory…" : "The directory is unavailable. Try refreshing the source library in Settings.") : null;
+  notice?.setAttribute("role", "status");
+  main.replaceChildren(...(notice ? [notice] : []), body);
   if (previousResults) {
     const added = [...main.querySelectorAll("[data-result-id]")].find((item) => !previousResults.has(item.dataset.resultId));
     (added || node(focusedControl) || main).focus({preventScroll:!added});
@@ -1732,6 +1757,11 @@ function render() {
 }
 
 function back() {
+  if (history.state?.readerBack && history.state.readerScreen && (article || detail)) {
+    saveReaderScreen();
+    history.back();
+    return;
+  }
   if (route === "chipplayer" && detail?.source.kind === "chip-game") {
     if (history.state?.chipGame === detail.source.id) history.back();
     else {
@@ -1762,15 +1792,52 @@ function back() {
   }
 }
 
+function saveReaderScreen() {
+  const id = history.state?.readerScreen || crypto.randomUUID();
+  readerScreens.delete(id);
+  readerScreens.set(id, {route, query, signalSection, podcastSection, otrSection, detail, article, articleReturn, resultLimit,
+    scroll:window.scrollY, focus:document.activeElement?.dataset.resultId || document.activeElement?.dataset.articleId});
+  if (readerScreens.size > 24) readerScreens.delete(readerScreens.keys().next().value);
+  history.replaceState({...history.state, readerScreen:id}, "");
+}
+
+function pushReaderScreen(parameters) {
+  saveReaderScreen();
+  const url = new URL(location.href);
+  url.hash = route;
+  for (const [key, value] of Object.entries(parameters)) url.searchParams.set(key, value);
+  history.pushState({readerScreen:crypto.randomUUID(), readerBack:true}, "", url);
+}
+
+function restoreReaderScreen(screen) {
+  detailController?.abort();
+  timelineController?.abort();
+  timelineController = null;
+  ({route, query, signalSection, podcastSection, otrSection, detail, article, articleReturn, resultLimit} = screen);
+  input.value = detail?.filter ?? query;
+  render();
+  if (screen.focus) {
+    const active = [...main.querySelectorAll("[data-result-id],[data-article-id]")].find((control) =>
+      (control.dataset.resultId || control.dataset.articleId) === screen.focus);
+    active?.focus({preventScroll:true});
+  }
+  window.scrollTo(0, screen.scroll);
+  if (onTimeline()) void refreshTimeline();
+  else refreshFeedHistory();
+}
+
 function openArticle(item) {
+  pushReaderScreen({article:item.id});
   articleReturn = {id:item.id, scroll:window.scrollY};
   article = item;
   render();
+  saveReaderScreen();
   window.scrollTo(0,0);
   main.querySelector("h1")?.focus({preventScroll:true});
 }
 
-async function openFeed(source, useRelay = library.settings.relay || (source.kind === "feed" && followedSource(source)?.relay), rememberRelay = false) {
+async function openFeed(source, useRelay = library.settings.relay || (source.kind === "feed" && followedSource(source)?.relay), rememberRelay = false, push = true) {
+  if (push && detail?.source.url !== source.url) pushReaderScreen({feed:source.url, name:source.title});
   detailController?.abort();
   article = null;
   const key = libraryKey(source.url);
@@ -1780,6 +1847,7 @@ async function openFeed(source, useRelay = library.settings.relay || (source.kin
   if (reusable && !rememberRelay) {
     detail = {source, feed:cached, days:cached.days, useRelay, limit:resultPageSize};
     render();
+    if (history.state?.readerScreen) saveReaderScreen();
     window.scrollTo(0,0);
     return;
   }
@@ -1793,10 +1861,10 @@ async function openFeed(source, useRelay = library.settings.relay || (source.kin
     if (ticket.signal.aborted) return;
     detail = {source, feed, days, useRelay, rememberRelay, limit:resultPageSize};
     if (source.kind === "feed" && knownFeed(source)) {
-      timelineFeeds.set(key, {...feed, days, checked:Date.now()});
+      rememberTimelineFeed(key, feed, days);
       if (rememberRelay) {
-        followedSource(source).relay = true;
-        save();
+        await commitLibrary((current) => ({...current, follows:(current.follows || []).map((entry) =>
+          entry.kind === "feed" && libraryKey(entry.url) === key ? {...entry, relay:true} : entry)}));
       }
     }
   } catch {
@@ -1804,9 +1872,11 @@ async function openFeed(source, useRelay = library.settings.relay || (source.kin
     detail = {source, error:true, useRelay};
   }
   render();
+  if (history.state?.readerScreen) saveReaderScreen();
 }
 
-async function openOtr(source) {
+async function openOtr(source, push = true) {
+  if (push && detail?.source.id !== source.id) pushReaderScreen({otr:source.id, name:source.title});
   detailController?.abort();
   const ticket = new AbortController();
   detailController = ticket;
@@ -1824,6 +1894,7 @@ async function openOtr(source) {
     detail.error = true;
   }
   render();
+  if (history.state?.readerScreen) saveReaderScreen();
 }
 
 function openChipGame(game, fromTrack, push = true) {
@@ -1875,12 +1946,15 @@ async function loadSelectedChipGame(selected) {
   render();
 }
 
-function toggleSaved(item) {
-  const already = library.saved.some((entry) => entry.id === item.id);
-  library.saved = already ? library.saved.filter((entry) => entry.id !== item.id) : [{...item, text:item.text.slice(0,90000)}, ...library.saved].slice(0, 30);
-  save();
+async function toggleSaved(item) {
+  const saved = await commitLibrary((current) => {
+    const articles = Array.isArray(current.saved) ? current.saved : [];
+    return {...current, saved:articles.some((entry) => entry.id === item.id) ? articles.filter((entry) => entry.id !== item.id) :
+      [{...item, text:(item.text || "").slice(0,90000)}, ...articles].slice(0, 30)};
+  });
+  if (!saved) return;
   render();
-  toast(already ? "Saved copy removed" : "Saved for offline reading");
+  toast(library.saved.some((entry) => entry.id === item.id) ? "Saved for offline reading" : "Saved copy removed");
 }
 
 async function download(item) {
@@ -1889,6 +1963,7 @@ async function download(item) {
   const chip = item.kind === "chip";
   const label = chip ? "track" : "episode";
   if (chip && !navigator.onLine) { toast("Connect to the internet to download the track."); return; }
+  void protectDownloads();
   const revision = downloadRevision();
   downloading.add(item.id);
   render();
@@ -1896,7 +1971,7 @@ async function download(item) {
     const saved = await runDownloadWork(async () => {
       library.downloads = currentDownloads(library.downloads);
       const previous = library.downloads.find(({id}) => id === item.id);
-      if (revision !== downloadRevision() || (previous && !(chip && previous.limited))) return false;
+      if (revision !== downloadRevision() || (previous && !(chip && previous.limited) && await hasEpisode(item.id))) return false;
       toast(`Downloading ${label}…`);
       const {audio, limited, estimated} = chip ? await decodeChip(item, null, "mp3", (percent) => {
         toast(percent ? `Encoding MP3… ${percent}%` : "Encoding MP3…");
@@ -1906,7 +1981,7 @@ async function download(item) {
       return runDownloadWork(async () => {
         if (revision !== downloadRevision()) return false;
         const original = previous && await offlineEpisode(item.id, {asBlob:true});
-        await saveEpisode(item, audio);
+        const items = currentDownloads(library.downloads);
         const record = {...item, text:"", size:audio.size};
         if (item.kind === "episode" && !item.otr && item.text) record.chatExcerpt = chatExcerpt(item.text);
         if (chip) {
@@ -1915,11 +1990,18 @@ async function download(item) {
           if (estimated) record.estimated = true;
           else delete record.estimated;
         }
-        const next = [record, ...currentDownloads(library.downloads).filter(({id}) => id !== item.id)];
-        try { storeDownloads(next); }
+        const next = [record, ...items.filter(({id}) => id !== item.id)];
+        stageDownload(items, record, audio.type);
+        try {
+          await saveEpisode(item, audio);
+          storeDownloads(next);
+        }
         catch (error) {
-          if (original?.blob) await saveEpisode(previous, original.blob).catch(() => {});
-          else await eraseEpisode(item.id).catch(() => {});
+          try {
+            if (original?.blob) await saveEpisode(previous, original.blob);
+            else await eraseEpisode(item.id);
+            storeDownloads(items);
+          } catch (rollbackError) { console.warn("Download recovery will run at startup", rollbackError); }
           throw error;
         }
         library.downloads = next;
@@ -1932,11 +2014,37 @@ async function download(item) {
       void notifyDesktop("Download complete", item.title, `download-${item.id}`);
     }
   } catch (error) {
-    toast(error.message?.includes("120 MB") ? error.message : `Couldn’t save this ${label} for offline listening.`);
+    toast(error.name === "QuotaExceededError" ? "There’s not enough browser storage. Remove a download and try again." :
+      error.message?.includes("120 MB") ? error.message : `Couldn’t save this ${label} for offline listening.`);
   } finally {
     downloading.delete(item.id);
     render();
   }
+}
+
+async function reconcileDownloads() {
+  await runDownloadWork(async () => {
+    let items = currentDownloads(library.downloads);
+    const pending = pendingDownload();
+    if (pending?.item?.id) {
+      const {item, type} = pending;
+      const existing = await offlineEpisode(item.id, {asBlob:true});
+      const sameType = !type || existing?.blob?.type === type || (window.antennaDesktop && item.kind !== "chip");
+      if (existing?.blob?.size === item.size && sameType) {
+        items = [item, ...items.filter(({id}) => id !== item.id)];
+      }
+      storeDownloads(items);
+      library.downloads = items;
+      if (["settings", "podcasts", "otr", "chipplayer"].includes(route)) render();
+    }
+    const present = await Promise.all(items.map(({id}) => hasEpisode(id).catch(() => true)));
+    const verified = items.filter((_, index) => present[index]);
+    if (verified.length === items.length) return;
+    storeDownloads(verified);
+    library.downloads = verified;
+    if (["settings", "podcasts", "otr", "chipplayer"].includes(route)) render();
+    toast("Missing offline files were cleared from Downloads. You can download them again.");
+  });
 }
 
 async function convertChipDownloads() {
@@ -2105,7 +2213,10 @@ function settingsSection(title) {
 }
 
 function catalogueCounts() {
-  return `${catalogueStationCount.toLocaleString()} stations · ${featuredPodcasts.length.toLocaleString()} podcasts · ${directory.length.toLocaleString()} RSS sources`;
+  const count = (key, value, name) => catalogueStatus[key] === "ready" ? `${value.toLocaleString()} ${name}` :
+    `${name} ${catalogueStatus[key] === "loading" ? "loading…" : "unavailable"}`;
+  return [count("stations", catalogueStationCount, "stations"), count("podcasts", featuredPodcasts.length, "podcasts"),
+    count("feeds", directory.length, "RSS sources")].join(" · ");
 }
 
 function settingsUpdateLabel(kind) {
@@ -2155,7 +2266,14 @@ function settingsUpdateRow(kind, title, description, run) {
 async function checkSettingsUpdate(kind) {
   const state = updateState[kind];
   if (state.busy) return;
-  if (state.build) { location.reload(); return; }
+  if (state.build) {
+    if (player.playing || player.pendingChip || downloading.size) {
+      openDialog("Reload Antenna?", element("p", "", "Reloading stops playback and any downloads in progress."), [
+        button("Reload Antenna", () => location.reload(), {className:"button primary"}),
+      ]);
+    } else location.reload();
+    return;
+  }
   if (kind === "app" && !workerRegistration) {
     state.message = "App updates require service worker support.";
     syncSettingsUpdate(kind);
@@ -2247,6 +2365,15 @@ function downloadsSettings() {
     actions.append(folder);
   } else {
     section.append(element("p", "", "Saved audio is available under Downloads in Podcasts, Old Time Radio and Chipplayer."));
+    const storage = element("p", "settings-description");
+    storage.hidden = true;
+    section.append(storage);
+    void navigator.storage?.estimate?.().then(({usage:used, quota}) => {
+      if (!Number.isFinite(used) || !Number.isFinite(quota)) return;
+      const size = new Intl.NumberFormat(undefined, {style:"unit", unit:"megabyte", maximumFractionDigits:0});
+      storage.textContent = `Browser storage: about ${size.format(used / 1e6)} used of ${size.format(quota / 1e6)} available to Antenna.`;
+      storage.hidden = false;
+    }).catch(console.error);
   }
   const remove = button("Delete all downloads", deleteAllDownloads, {symbol:"remove",className:"button small outlined"});
   remove.disabled = !count || clearingDownloads || Boolean(downloading.size || removingDownloads.size);
@@ -2310,8 +2437,8 @@ function showTabOrder() {
     nextFocus?.focus();
   }
 
-  function move(tab, direction) {
-    tabOrder.step(tab, direction);
+  async function move(tab, direction) {
+    await tabOrder.step(tab, direction);
     refresh(tab, direction);
   }
 
@@ -2328,9 +2455,8 @@ function navigationSettings() {
     landing.append(option);
   }
   landing.value = library.settings.navigation.landing;
-  landing.addEventListener("change", () => {
-    library.settings.navigation.landing = landing.value;
-    save({navigationKey:"landing"});
+  landing.addEventListener("change", async () => {
+    if (!await saveSetting("navigation", landing.value, "landing")) landing.value = library.settings.navigation.landing;
   });
   const choices = element("div", "settings-choices navigation-settings");
   choices.append(labeledField("Landing page", landing), button("Reorder tabs", showTabOrder,
@@ -2356,10 +2482,9 @@ function settingsPage() {
       select.append(option);
     }
     select.value = library.settings[key];
-    select.addEventListener("change", () => {
-      library.settings[key] = select.value;
-      applyTheme();
-      save();
+    select.addEventListener("change", async () => {
+      if (await saveSetting(key, select.value)) applyTheme();
+      else select.value = library.settings[key];
     });
     choices.append(labeledField(label, select));
   }
@@ -2377,7 +2502,7 @@ function settingsPage() {
   days.required = true;
   days.value = library.settings.signalDays;
   days.setAttribute("aria-describedby", "signal-history-description");
-  days.addEventListener("change", () => {
+  days.addEventListener("change", async () => {
     const next = days.valueAsNumber;
     if (!Number.isSafeInteger(next) || next < 1) {
       days.value = library.settings.signalDays;
@@ -2385,8 +2510,8 @@ function settingsPage() {
       return;
     }
     if (next === library.settings.signalDays) return;
-    updateArticleHistory(next);
-    save({history:true});
+    if (await saveSetting("signalDays", next)) updateArticleHistory(next);
+    else days.value = library.settings.signalDays;
   });
   const history = element("div", "settings-choices");
   history.append(labeledField("Article history (days)", days));
@@ -2395,7 +2520,9 @@ function settingsPage() {
   const relay = element("input");
   relay.type = "checkbox";
   relay.checked = library.settings.relay;
-  relay.addEventListener("change", () => { library.settings.relay = relay.checked; save(); });
+  relay.addEventListener("change", async () => {
+    if (!await saveSetting("relay", relay.checked)) relay.checked = library.settings.relay;
+  });
   const relayLabel = element("label", "settings-relay");
   const relayCopy = element("span");
   relayCopy.append(element("strong", "", "Use the RSS2JSON feed relay"),
@@ -2524,6 +2651,29 @@ function navigate() {
   genre = null;
   showAll = false;
   updateSearch();
+  if (sharedStation && route === "stations") {
+    const preset = stations.find(({url}) => url === sharedStation) || normalizeStation({url:sharedStation,
+      name:params.get("name") || new URL(sharedStation).hostname});
+    if (preset) {
+      showAll = true;
+      catalogueResults.items = [preset];
+      query = input.value = preset.title;
+      render();
+    }
+  }
+  const savedArticle = route === "signals" && library.saved.find(({id}) => id === params.get("article"));
+  if (savedArticle) {
+    article = savedArticle;
+    render();
+    main.querySelector("h1")?.focus({preventScroll:true});
+    return;
+  }
+  const feed = safeUrl(params.get("feed"));
+  if (feed && (route === "podcasts" || route === "signals")) return openFeed({url:feed,title:params.get("name") || new URL(feed).hostname,
+    kind:route === "podcasts" ? "podcast" : "feed"}, undefined, false, false);
+  const archive = params.get("otr");
+  if (route === "otr" && /^[a-zA-Z0-9_.-]+$/.test(archive || "")) return openOtr({id:archive, kind:"otr",
+    title:params.get("name") || archive, url:`${otrArchive.replace(/\/oldtimeradio$/, "")}/${archive}`}, false);
   const game = route === "chipplayer" && chipGame(params.get("game"));
   if (game) return openChipGame(game, undefined, false);
   window.scrollTo(0,0);
@@ -2604,9 +2754,49 @@ node("search-form").addEventListener("submit", (event) => {
     if (url) openFeed({url,title:new URL(url).hostname,kind:route === "podcasts" ? "podcast" : "feed"});
   }
 });
-window.addEventListener("hashchange",navigate);
+window.addEventListener("hashchange", (event) => {
+  if (event.newURL === traversedURL) { traversedURL = undefined; return; }
+  navigate();
+});
+for (const link of document.querySelectorAll("a[data-nav], a.brand")) {
+  const url = new URL(location.pathname, location.origin);
+  url.hash = link.hash;
+  link.href = url.href;
+}
+window.navigation?.addEventListener("navigate", (event) => {
+  if (event.info?.antennaTab && event.canIntercept) {
+    event.intercept({handler:navigate, focusReset:"manual", scroll:"manual"});
+  }
+});
+document.addEventListener("click", (event) => {
+  const link = event.target.closest("a[data-nav], a.brand");
+  if (!link || event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  event.preventDefault();
+  if (location.href === link.href) return;
+  if (article || detail && detail.source.kind !== "chip-game") saveReaderScreen();
+  if (window.navigation?.navigate && window.NavigateEvent?.prototype.intercept) {
+    const pending = window.navigation.navigate(link.href, {info:{antennaTab:true}});
+    void pending.committed.catch(() => {});
+    void pending.finished.catch((error) => { if (error.name !== "AbortError") console.error(error); });
+  } else {
+    history.pushState(null, "", link.href);
+    navigate();
+  }
+});
 window.addEventListener("popstate", () => {
-  if (route !== "chipplayer" || location.hash !== "#chipplayer") return;
+  const screen = readerScreens.get(history.state?.readerScreen);
+  if (screen) {
+    traversedURL = location.href;
+    restoreReaderScreen(screen);
+    setTimeout(() => { traversedURL = undefined; }, 0);
+    return;
+  }
+  if (route !== "chipplayer" || location.hash !== "#chipplayer") {
+    traversedURL = location.href;
+    navigate();
+    setTimeout(() => { traversedURL = undefined; }, 0);
+    return;
+  }
   const game = chipGame(new URLSearchParams(location.search).get("game"));
   if (game?.id === detail?.source.id) return;
   if (detail && (!game || detail.parent?.source.id === game.id)) returnFromChipGame(game);
@@ -2616,34 +2806,20 @@ window.addEventListener("storage", (event) => {
   if (event.key === downloadListKey) {
     library.downloads = currentDownloads();
     if (["settings", "podcasts", "otr", "chipplayer"].includes(route)) render();
-  } else if (event.key === storageKey) {
-    const current = restore();
-    const favorites = Array.isArray(current.favorites) ? current.favorites : [];
-    const featured = {...current.settings?.featured};
-    const artwork = {...current.settings?.artwork};
-    const history = playbackHistory(current);
-    const days = signalDays(current.settings?.signalDays);
-    const navigation = navigationSettingsOf(current.settings?.navigation);
-    const orderChanged = navigation.order.some((tab, index) => library.settings.navigation.order[index] !== tab);
-    const landingChanged = navigation.landing !== library.settings.navigation.landing;
-    const historyChanged = days !== library.settings.signalDays;
-    const changed = JSON.stringify(favorites) !== JSON.stringify(library.favorites) ||
-      JSON.stringify(featured) !== JSON.stringify(library.settings.featured) || JSON.stringify(artwork) !== JSON.stringify(library.settings.artwork);
-    const historyChangedInLibrary = JSON.stringify(history) !== JSON.stringify(library.history);
-    library.favorites = favorites;
-    library.settings.featured = featured;
-    library.settings.artwork = artwork;
-    library.settings.navigation = navigation;
-    library.history = history;
-    if (orderChanged) tabOrder.applyOrder();
-    if (historyChanged) updateArticleHistory(days);
-    if (changed || historyChanged || landingChanged && route === "settings" ||
-        historyChangedInLibrary && ["history", "stations"].includes(route)) render();
-    if (historyChanged) {
-      if (onTimeline()) void refreshTimeline();
-      else refreshFeedHistory();
-    }
   }
+});
+watchLibrary((snapshot) => {
+  const before = library.settings;
+  const changed = ["favorites", "follows", "saved"].some((field) =>
+    JSON.stringify(snapshot[field] || []) !== JSON.stringify(library[field]));
+  const historyChanged = JSON.stringify(playbackHistory(snapshot)) !== JSON.stringify(library.history);
+  applyLibrary(snapshot);
+  const settingsChanged = JSON.stringify(before) !== JSON.stringify(library.settings);
+  tabOrder.applyOrder();
+  if (before.theme !== library.settings.theme || before.accent !== library.settings.accent) applyTheme();
+  if (before.signalDays !== library.settings.signalDays) updateArticleHistory(library.settings.signalDays);
+  if (changed || settingsChanged || historyChanged && ["history", "stations"].includes(route)) render();
+  if (onTimeline() && (changed || settingsChanged)) void refreshTimeline();
 });
 window.addEventListener("online",connectivity);
 window.addEventListener("offline",connectivity);
@@ -2654,38 +2830,71 @@ window.addEventListener("beforeinstallprompt", (event) => {
 window.addEventListener("appinstalled", () => { node("install").hidden = true; toast("Antenna installed"); });
 node("install").hidden = Boolean(window.antennaDesktop || standaloneMode.matches || navigator.standalone);
 
+async function loadDirectories() {
+  try {
+    const saved = await storedCatalogue();
+    if (saved) {
+      applyCatalogue(validateCatalogue(saved));
+      installedHash = await catalogueHash(saved).catch(() => null);
+      if (route === "settings") syncSettingsUpdate("catalogue");
+      else render();
+      return;
+    }
+  } catch (error) { console.warn("Couldn’t read the last catalogue", error); }
+  const snapshot = await readCatalogue(false, (kind, rows) => {
+    catalogueStatus[kind] = rows?.length ? "ready" : "unavailable";
+    if (rows?.length) {
+      if (kind === "stations") {
+        const incoming = rows.map(normalizeStation).filter(Boolean);
+        catalogueStationCount = incoming.length;
+        const seen = new Set(incoming.map(({url}) => url));
+        stations = [...addedStations.filter(({url}) => !seen.has(url)), ...incoming];
+        const current = catalogueResults.items[0];
+        if (current?.id === current?.url && query === current?.title) {
+          const known = incoming.find(({url}) => url === current.url);
+          if (known) catalogueResults.items[0] = known;
+        }
+      } else if (kind === "podcasts") featuredPodcasts = rows.map((row) => sourceOf(row, "podcast")).filter((row) => row.url);
+      else directory = rows.map((row) => sourceOf(row, "feed")).filter((row) => row.url);
+    }
+    if (route === "settings") syncSettingsUpdate("catalogue");
+    else if (route === kind || route === "favorites" && kind === "stations" || route === "signals" && kind === "feeds") render();
+  });
+  installedHash = await catalogueHash(snapshot).catch(() => null);
+  try {
+    validateCatalogue(snapshot);
+    if (!await storedCatalogue()) await storeCatalogue(snapshot);
+  } catch {}
+}
+
 async function boot() {
+  try { applyLibrary(await readLibrary()); }
+  catch { toast("Couldn’t open browser library storage. Existing local preferences may still be available."); }
+  player.audio.volume = Math.max(0, Math.min(1, Number(library.settings.volume) || 0));
+  node("volume").value = player.audio.volume;
   applyTheme();
   tabOrder.applyOrder();
   connectivity();
-  let snapshot;
-  try {
-    snapshot = await storedCatalogue();
-    if (snapshot) applyCatalogue(validateCatalogue(snapshot));
-  } catch {
-    snapshot = null;
-  }
-  if (!snapshot) {
-    snapshot = await readCatalogue();
-    applyCatalogue(catalogueRecords(snapshot));
-  }
-  installedHash = await catalogueHash(snapshot).catch(() => null);
   navigate();
-  const parameters = new URLSearchParams(location.search);
-  const feed = safeUrl(parameters.get("feed"));
-  if (feed && (route === "podcasts" || route === "signals")) {
-    openFeed({url:feed,title:parameters.get("name") || new URL(feed).hostname,kind:route === "podcasts" ? "podcast" : "feed"});
-  }
-  const url = httpsUrl(parameters.get("station"));
-  if (url && route === "stations") {
-    const preset = stations.find((station) => station.url === url) || normalizeStation({url,name:parameters.get("name") || new URL(url).hostname});
-    if (preset) {
-      showAll = true;
-      catalogueResults.items = [preset];
-      query = input.value = preset.title;
-      render();
+  void reconcileDownloads().catch(console.error);
+  void loadDirectories().catch(console.error);
+  void recentFeeds().then((feeds) => {
+    for (const feed of feeds) {
+      if (!timelineFeeds.get(feed.key)?.refreshed && followedFeeds().some((source) => libraryKey(source.url) === feed.key)) {
+        timelineFeeds.set(feed.key, {...feed, ...timelineFeeds.get(feed.key), items:feed.items});
+      }
     }
-  }
+    if (onTimeline()) {
+      render();
+      void refreshTimeline();
+    } else if (!navigator.onLine && !article && detail?.source.kind === "feed" && timelineFeeds.has(libraryKey(detail.source.url))) {
+      void openFeed(detail.source, detail.useRelay, false, false);
+    }
+  }).catch(console.error);
 }
 
-boot();
+void boot().catch((error) => {
+  console.error(error);
+  main.replaceChildren(blank("Antenna couldn’t finish starting.", button("Reload Antenna", () => location.reload())));
+  main.setAttribute("aria-busy", "false");
+});

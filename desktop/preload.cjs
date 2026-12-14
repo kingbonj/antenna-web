@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("antennaDesktop", {
   downloads:{
     save:(data) => ipcRenderer.invoke("antenna:downloads:save", data),
     read:(id) => ipcRenderer.invoke("antenna:downloads:read", id),
+    has:(id) => ipcRenderer.invoke("antenna:downloads:has", id),
     remove:(id) => ipcRenderer.invoke("antenna:downloads:remove", id),
     open:() => ipcRenderer.invoke("antenna:downloads:open"),
   },

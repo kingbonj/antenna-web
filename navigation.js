@@ -19,7 +19,7 @@ export function tabReordering(nav, getOrder, saveOrder) {
     if (nav.contains(focused) && document.activeElement !== focused) focused.focus({preventScroll:true});
   }
 
-  function move(key, target, after) {
+  async function move(key, target, after) {
     if (key === target) return;
     const order = [...getOrder()];
     const from = order.indexOf(key);
@@ -28,14 +28,14 @@ export function tabReordering(nav, getOrder, saveOrder) {
     const to = order.indexOf(target) + Number(after);
     if (from === to) return;
     order.splice(to, 0, key);
-    saveOrder(order, key);
+    await saveOrder(order, key);
     applyOrder();
   }
 
   function step(key, direction) {
     const order = getOrder();
     const target = order[order.indexOf(key) + direction];
-    if (target) move(key, target, direction > 0);
+    if (target) return move(key, target, direction > 0);
   }
 
   function tabAt(target) {

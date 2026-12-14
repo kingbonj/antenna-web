@@ -248,12 +248,17 @@ function* renderSamples(core, source, blockBuffer, frames) {
   }
 }
 
-async function renderTune(core, tune, engine, midi, sidPath, format, onProgress) {
+let playbackSamples;
+async function renderTune(core, tune, engine, midi, sidPath, format, onProgress, progressive) {
   const blockBuffer = core._malloc(block * 8);
   requirePlayback(blockBuffer);
   const source = await renderer(core, engine, tune, blockBuffer, midi, sidPath);
   const frames = Number.isFinite(source.duration) && source.duration > 0 ? Math.ceil(source.duration * rate / 1000) : 0;
   const samples = renderSamples(core, source, blockBuffer, frames);
+  if (progressive && frames >= rate * 180) {
+    playbackSamples = samples;
+    return {stream:true, duration:frames / rate};
+  }
   // Keep long renders from allocating a full uncompressed track in memory.
   if (format === "mp3" || !frames || frames * 4 > waveMemoryLimit) {
     const buffer = await encodeMp3(samples, frames, onProgress);
@@ -271,7 +276,7 @@ async function renderTune(core, tune, engine, midi, sidPath, format, onProgress)
   return {buffer, size:44 + size * 2, type:"audio/wav"};
 }
 
-async function decodeTune({urls, engine, sidPath, format}, onProgress) {
+async function decodeTune({urls, engine, sidPath, format, progressive}, onProgress) {
   const signal = AbortSignal.timeout(16000);
   const {default:createCore} = await import("./vendor/chip-player-js/chip-core.js");
   const midi = engine === "midi" ? import("./midi-renderer.js?v=2").then(async (module) => ({
@@ -284,7 +289,7 @@ async function decodeTune({urls, engine, sidPath, format}, onProgress) {
       core ??= createCore();
       const [tune, decoder, instruments] = await Promise.all([readTune(url, signal), core, midi]);
       core = null;
-      return await renderTune(decoder, tune, engine, instruments, sidPath, format, onProgress);
+      return await renderTune(decoder, tune, engine, instruments, sidPath, format, onProgress, progressive);
     } catch (error) {
       if (error.message === downloadLimitMessage) throw error;
       signal.throwIfAborted();
@@ -296,6 +301,18 @@ async function decodeTune({urls, engine, sidPath, format}, onProgress) {
 
 self.onmessage = async ({data}) => {
   try {
+    if (data.pull) {
+      if (!playbackSamples) return;
+      const {value, done} = playbackSamples.next();
+      if (done) {
+        playbackSamples = null;
+        self.postMessage({end:true});
+      } else {
+        const samples = value.slice();
+        self.postMessage({samples}, [samples.buffer]);
+      }
+      return;
+    }
     const onProgress = (progress) => self.postMessage({progress});
     if (data.wav) {
       const pcm = waveSamples(data.wav);
@@ -304,7 +321,7 @@ self.onmessage = async ({data}) => {
       return;
     }
     const result = await decodeTune(data, onProgress);
-    self.postMessage(result, [result.buffer]);
+    self.postMessage(result, result.buffer ? [result.buffer] : []);
   } catch (error) {
     self.postMessage({error:error?.message || String(error)});
   }

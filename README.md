@@ -71,9 +71,9 @@ cd antenna-web
 python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
-Open **http://localhost:8000**. Service workers require an HTTPS origin or localhost. For each new app build, update the `app.js` version in `index.html` and `sw.js` and increment the shell cache version in `sw.js`. Directory files can be published independently for the library check to pick up.
+Open **http://localhost:8000**. Service workers require an HTTPS origin or localhost. For a release, update the app and shell versions in `index.html` and `sw.js`, then run `python3 scripts/stage-web.py` and commit the generated release alongside the source. Older release folders give open tabs immutable assets after an update. `python3 scripts/stage-web.py --check` validates the staged source. Directory files can be published independently for the library check to pick up.
 
-Run `scripts/smoke.py --engine chromium` or `scripts/smoke.py --engine webkit` with Python after installing Playwright and the corresponding browser. Both tests exercise playback and check that cached audio can be read without a connection. Chromium also verifies that downloaded audio plays offline. Use `--verify-offline-audio` to require that check in WebKit. The Windows WebKit test build can read the cached audio bytes but returned a media error while decoding them offline. Safari on macOS has yet to be tested for offline podcast playback.
+Run `python3 scripts/smoke.py --engine chromium` or `python3 scripts/smoke.py --engine webkit --core` after installing Playwright and the corresponding browser. The WebKit core suite exercises startup, responsive layout, library migration, offline recovery and WAV conversion. Chromium also verifies that downloaded audio plays offline. Use `--verify-offline-audio` to require that check in WebKit. Real Safari and iOS playback need a separate device check.
 
 ## License and credits
 

@@ -8,7 +8,6 @@ if (address.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]"].include
   throw new Error("The desktop app requires a local Antenna server");
 }
 const icon = path.resolve(__dirname, "../assets/icon-192.png");
-const libraryKey = "antenna-library-v1";
 const catalogueCache = "antenna-web-catalogue-v1";
 const dataPath = process.env.ANTENNA_DESKTOP_PROFILE || path.join(app.getPath("appData"), "Antenna Desktop");
 fs.mkdirSync(dataPath, {recursive:true, mode:0o700});
@@ -62,8 +61,7 @@ async function importLibrary() {
   if (!library || typeof library !== "object" || !Array.isArray(library.favorites) || !Array.isArray(library.follows) || !library.settings) {
     throw new Error("Invalid Antenna library backup");
   }
-  const key = JSON.stringify(libraryKey);
-  const existing = await window.webContents.executeJavaScript(`JSON.parse(localStorage.getItem(${key}) || '{}')`);
+  const existing = await window.webContents.executeJavaScript(`import('./library.js?v=1').then(({readLibrary}) => readLibrary())`);
   const combined = {...library, ...existing};
   for (const name of ["favorites", "recent", "follows", "saved"]) {
     const unique = new Map();
@@ -88,7 +86,8 @@ async function importLibrary() {
   }
   combined.settings.views = {...library.settings.views, ...desktopSettings.views};
   combined.settings.artwork = {...library.settings.artwork, ...desktopSettings.artwork};
-  const data = JSON.stringify(JSON.stringify(combined));
+  combined.settings.navigation = {...library.settings.navigation, ...desktopSettings.navigation};
+  const data = JSON.stringify(combined);
   const snapshot = JSON.stringify(JSON.stringify({snapshot:catalogue}));
   await window.webContents.executeJavaScript(`(async () => {
     if (${Boolean(catalogue)}) {
@@ -96,7 +95,8 @@ async function importLibrary() {
       const path = './data/catalogue-snapshot';
       if (!await cache.match(path)) await cache.put(path, new Response(${snapshot}, {headers:{'Content-Type':'application/json'}}));
     }
-    localStorage.setItem(${key}, ${data});
+    const {updateLibrary} = await import('./library.js?v=1');
+    await updateLibrary(() => ${data});
   })()`);
   await window.loadURL(address.href);
 }
@@ -172,6 +172,7 @@ else {
   for (const [name, run] of Object.entries({
     save:downloads.save,
     read:downloads.read,
+    has:downloads.has,
     remove:downloads.remove,
     async open() {
       const error = await shell.openPath(await downloads.openFolder());

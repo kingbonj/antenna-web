@@ -32,6 +32,12 @@ export function storeDownloads(items, cleared = false) {
   localStorage.setItem(downloadListKey, JSON.stringify({items, revision}));
 }
 
+export function pendingDownload() { return savedDownloadState()?.pending; }
+
+export function stageDownload(items, item, type) {
+  localStorage.setItem(downloadListKey, JSON.stringify({items, revision:downloadRevision(), pending:{item, type}}));
+}
+
 export function runDownloadWork(task, episodeId) {
   const lock = episodeId ? `antenna-offline-episode:${episodeId}` : "antenna-offline-downloads";
   if (navigator.locks) return navigator.locks.request(lock, task);
@@ -103,6 +109,24 @@ export async function offlineEpisode(id, {asBlob = false} = {}) {
   const legacyChip = id.startsWith("chip:") && response.headers.get("Content-Type") === "audio/wav";
   return !asBlob && !legacyChip && navigator.serviceWorker.controller ? {url:address.href} :
     {blob:await response.blob(), inCache:true};
+}
+
+export async function hasEpisode(id) {
+  const desktop = window.antennaDesktop?.downloads;
+  if (desktop && (!desktop.has || await desktop.has(id))) return true;
+  const cache = await caches.open(downloadCache);
+  return Boolean(await cache.match(cacheKey(id)));
+}
+
+let durabilityRequested = false;
+export async function protectDownloads() {
+  if (durabilityRequested || window.antennaDesktop || !navigator.storage?.persist) return;
+  durabilityRequested = true;
+  try {
+    if (localStorage.getItem("antenna-storage-persistence-requested")) return;
+    if (!await navigator.storage.persisted?.()) await navigator.storage.persist();
+    localStorage.setItem("antenna-storage-persistence-requested", "true");
+  } catch (error) { console.warn("Download storage persistence is unavailable", error); }
 }
 
 export async function eraseEpisode(id) {

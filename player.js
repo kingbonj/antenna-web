@@ -1,7 +1,8 @@
-import {icon} from "./ui.js?v=9";
+import {icon} from "./ui.js?v=10";
 import {stationStreams, stationWebsite} from "./sources.js?v=10";
-import {decodeChip} from "./chiptunes.js?v=11";
-import {offlineEpisode} from "./offline.js?v=3";
+import {decodeChip} from "./chiptunes.js?v=12";
+import {offlineEpisode} from "./offline.js?v=4";
+import {connectChipOutput, prepareChipOutput} from "./chip-playback.js?v=1";
 import {radioSongReader} from "./radio-metadata.js?v=1";
 
 const stationStartTimeout = 10000;
@@ -36,6 +37,7 @@ export class Player {
     this.radioStart = null;
     this.radioSource = "";
     this.pendingChip = null;
+    this.chipStream = null;
     this.playButton = el("play-pause");
     this.stationLink = el("station-website");
     el("volume").value = volume;
@@ -58,13 +60,7 @@ export class Player {
     this.audio.addEventListener("playing", () => this.onPlaying());
     this.audio.addEventListener("pause", () => { if (this.audio.paused) this.stopRadioMonitor(); });
     this.audio.addEventListener("ended", () => {
-      if (!this.audio.ended) return;
-      this.playedRequest = -1;
-      this.currentSong = null;
-      this.stopRadioMonitor();
-      if (!this.seekable || this.queue.length < 2) return;
-      if (this.pendingChip) this.pendingChip.advanceOnFailure = true;
-      else this.skip(1);
+      if (this.audio.ended && !this.chipStream) this.onEnded();
     });
     this.audio.addEventListener("error", () => {
       if (!this.track || !this.audio.error || this.radioStart) return;
@@ -83,8 +79,8 @@ export class Player {
       const actions = {
         play: () => this.resume(), pause: () => this.pause(), stop: () => this.pause(),
         previoustrack: () => this.skip(-1), nexttrack: () => this.skip(1),
-        seekto: ({seekTime}) => this.seek(seekTime), seekbackward: ({seekOffset}) => this.seek(this.audio.currentTime - (seekOffset || 10)),
-        seekforward: ({seekOffset}) => this.seek(this.audio.currentTime + (seekOffset || 10)),
+        seekto: ({seekTime}) => this.seek(seekTime), seekbackward: ({seekOffset}) => this.seek(this.currentTime - (seekOffset || 10)),
+        seekforward: ({seekOffset}) => this.seek(this.currentTime + (seekOffset || 10)),
       };
       for (const [name, handler] of Object.entries(actions)) {
         try { session.setActionHandler(name, handler); } catch {}
@@ -93,8 +89,12 @@ export class Player {
   }
 
   get playing() {
-    return Boolean(this.radioStart) || !this.audio.paused;
+    return this.chipStream ? this.chipStream.playing : Boolean(this.radioStart) || !this.audio.paused;
   }
+
+  get currentTime() { return this.chipStream?.currentTime ?? this.audio.currentTime; }
+  get duration() { return this.chipStream?.duration ?? this.audio.duration; }
+  get ended() { return this.chipStream?.ended ?? this.audio.ended; }
 
   get seekable() {
     return this.track?.kind === "episode" || this.track?.kind === "chip";
@@ -109,21 +109,26 @@ export class Player {
   }
 
   updateMute() {
+    this.chipStream?.volume(this.audio.muted ? 0 : this.audio.volume);
     const control = el("mute");
     control.replaceChildren(icon(this.audio.muted ? "mute" : "volume"));
     control.setAttribute("aria-label", this.audio.muted ? "Unmute" : "Mute");
   }
 
-  async select(track, queue = [track]) {
+  async select(track, queue = [track], {forceFile = false, restart = false, position, autoplay = true} = {}) {
     if (!track.url) return;
-    const cancelled = this.pendingChip?.track.id === track.id;
+    const sameRequest = this.pendingChip?.track.id === track.id;
+    if (sameRequest && forceFile && this.pendingChip.forceFile) {
+      this.pendingChip.position = position;
+      return;
+    }
     const advanceOnFailure = this.pendingChip?.advanceOnFailure;
     this.cancelChip();
-    if (cancelled) return;
+    if (sameRequest && !forceFile) return;
     const saved = this.downloaded(track.id);
-    if (this.track?.id === track.id) {
+    if (!forceFile && !restart && this.track?.id === track.id) {
       if (this.playing) return this.pause();
-      if (this.audio.getAttribute("src") && this.track.url === track.url && this.track.alternateUrl === track.alternateUrl &&
+      if ((this.chipStream || this.audio.getAttribute("src")) && this.track.url === track.url && this.track.alternateUrl === track.alternateUrl &&
           !(this.track.limited && saved && !saved.limited)) {
         this.track = {...track, limited:this.track.limited};
         this.queue = queue.filter((item) => item.url);
@@ -132,8 +137,11 @@ export class Player {
     }
     let source;
     let blob;
+    let stream;
+    let output;
     if (track.kind === "chip") {
-      const update = {track, advanceOnFailure, controller:new AbortController()};
+      const outputReady = !saved && !forceFile ? prepareChipOutput() : null;
+      const update = {track, advanceOnFailure, forceFile, position, controller:new AbortController()};
       this.pendingChip = update;
       this.updateControls();
       try {
@@ -144,8 +152,10 @@ export class Player {
           blob = offline.blob;
           track = {...track, limited:saved.limited};
         } else if (navigator.onLine) {
-          const decoded = await decodeChip(track, update.controller.signal);
+          output = await outputReady;
+          const decoded = await decodeChip(track, update.controller.signal, forceFile ? "mp3" : "wav", null, Boolean(output));
           blob = decoded.audio;
+          stream = decoded.stream;
           track = {...track, limited:decoded.limited};
         } else {
           this.notify(saved ? "This download couldn’t be opened. Try downloading it again when connected." : "Download this track while online to play it offline.");
@@ -154,15 +164,18 @@ export class Player {
       catch {
         if (!update.controller.signal.aborted) this.notify("This tune couldn’t play. Try its link on chiptune.app.");
       }
-      if (this.pendingChip !== update) return;
+      if (this.pendingChip !== update) { stream?.close(); return; }
       this.pendingChip = null;
-      if (!source && !blob) {
+      if (!source && !blob && !stream) {
         this.updateControls();
-        if (update.advanceOnFailure && this.audio.ended) return this.skip(1);
+        if (update.advanceOnFailure && this.ended) return this.skip(1);
         return;
       }
+      position = update.position;
     }
     const attempt = ++this.request;
+    this.chipStream?.close();
+    this.chipStream = null;
     this.stopRadioMonitor();
     this.currentSong = null;
     this.radioStart = null;
@@ -185,6 +198,28 @@ export class Player {
     this.status("Connecting…");
     this.updateControls();
     this.updateMediaMetadata();
+    if (stream) {
+      try {
+        this.chipStream = connectChipOutput(output, stream, () => {
+          if (attempt !== this.request) return;
+          if (this.playedRequest !== attempt) this.onPlaying();
+          this.updateTime();
+        }, () => {
+          if (attempt !== this.request) return;
+          this.updateControls();
+          this.onEnded();
+        }, () => {
+          if (attempt === this.request) void this.select(track, queue, {forceFile:true, position:this.currentTime, autoplay:this.playing});
+        });
+        this.updateMute();
+        if (autoplay) await this.resume(attempt);
+        else this.updateControls();
+      } catch {
+        stream.close();
+        return this.select(track, queue, {forceFile:true, autoplay});
+      }
+      return;
+    }
     if (track.kind === "radio") return this.resume(attempt);
     const pauseCount = this.pauseCount;
     source = blob ? (this.blobUrl = URL.createObjectURL(blob)) : source || track.url;
@@ -204,12 +239,17 @@ export class Player {
     }
     if (attempt !== this.request) return;
     this.audio.src = source;
-    if (pauseCount === this.pauseCount) await this.resume(attempt);
+    if (position !== undefined) {
+      const applyPosition = () => { if (attempt === this.request) this.seek(position); };
+      this.audio.addEventListener("loadedmetadata", applyPosition, {once:true});
+      this.audio.load();
+    }
+    if (autoplay && pauseCount === this.pauseCount) await this.resume(attempt);
     else this.status(track.detail);
   }
 
   onPlaying() {
-    if (!this.track || this.audio.paused || !this.audio.currentSrc) return;
+    if (!this.track || (this.chipStream ? !this.chipStream.playing : this.audio.paused || !this.audio.currentSrc)) return;
     if (this.playedRequest !== this.request) {
       this.playedRequest = this.request;
       this.stationEntry = this.played(this.track);
@@ -326,6 +366,12 @@ export class Player {
   async resume(attempt = this.request) {
     if (attempt !== this.request || !this.track) return;
     if (this.track.kind === "radio") return this.startRadio();
+    if (this.chipStream) {
+      if (this.chipStream.ended) return this.select(this.track, this.queue, {restart:true});
+      await this.chipStream.play();
+      this.updateControls();
+      return;
+    }
     const saved = this.track.limited && this.downloaded(this.track.id);
     if (this.audio.paused && saved && !saved.limited) return this.select(this.track, this.queue);
     if (!this.audio.getAttribute("src")) return;
@@ -353,7 +399,9 @@ export class Player {
     this.pauseCount++;
     this.cancelChip();
     this.stopRadioMonitor();
+    this.chipStream?.pause();
     this.audio.pause();
+    if (this.chipStream) this.updateControls();
     if (!this.radioStart) return;
     this.radioStart = null;
     this.audio.removeAttribute("src");
@@ -369,6 +417,15 @@ export class Player {
     this.updateControls();
   }
 
+  onEnded() {
+    this.playedRequest = -1;
+    this.currentSong = null;
+    this.stopRadioMonitor();
+    if (!this.seekable || this.queue.length < 2) return;
+    if (this.pendingChip) this.pendingChip.advanceOnFailure = true;
+    else this.skip(1);
+  }
+
   skip(direction) {
     if (this.queue.length < 2) return;
     const current = this.queue.findIndex((item) => item.id === this.track?.id);
@@ -377,6 +434,10 @@ export class Player {
   }
 
   seek(seconds) {
+    if (this.chipStream && Number.isFinite(seconds)) {
+      void this.select(this.track, this.queue, {forceFile:true, position:seconds, autoplay:this.playing});
+      return;
+    }
     if (this.seekable && Number.isFinite(this.audio.duration) && Number.isFinite(seconds)) {
       this.audio.currentTime = Math.min(this.audio.duration, Math.max(0, seconds));
     }
@@ -395,16 +456,16 @@ export class Player {
   }
 
   updateTime() {
-    const length = this.audio.duration;
+    const length = this.duration;
     const available = this.seekable && Number.isFinite(length) && length > 0;
     el("seek-bar").hidden = !available;
     if (!available) return;
     el("position").max = length;
-    el("position").value = this.audio.currentTime;
-    el("elapsed").textContent = formatTime(this.audio.currentTime);
+    el("position").value = this.currentTime;
+    el("elapsed").textContent = formatTime(this.currentTime);
     el("duration").textContent = formatTime(length);
     try {
-      navigator.mediaSession?.setPositionState({duration:length, playbackRate:this.audio.playbackRate, position:Math.min(length,this.audio.currentTime)});
+      navigator.mediaSession?.setPositionState({duration:length, playbackRate:this.audio.playbackRate, position:Math.min(length,this.currentTime)});
     } catch {}
   }
 }

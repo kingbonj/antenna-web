@@ -2,7 +2,7 @@ const catalogueFiles = ["stations", "podcasts", "feeds"];
 const catalogueCache = "antenna-web-catalogue-v1";
 const catalogueKey = "./data/catalogue-snapshot";
 
-export async function readCatalogue(fresh = false) {
+export async function readCatalogue(fresh = false, onDirectory) {
   const results = await Promise.allSettled(catalogueFiles.map(async (name) => {
     const response = await fetch(`./data/${name}.json${fresh ? "?refresh" : ""}`,
       {cache:fresh ? "no-store" : "default", signal:AbortSignal.timeout(12000)});
@@ -11,10 +11,12 @@ export async function readCatalogue(fresh = false) {
     if (!Array.isArray(rows) || !rows.every((row) => row && typeof row === "object" && !Array.isArray(row))) {
       throw new Error(`Invalid ${name} directory`);
     }
+    onDirectory?.(name, rows);
     return rows;
   }));
   return Object.fromEntries(results.map((result, index) => {
     if (fresh && result.status === "rejected") throw result.reason;
+    if (result.status === "rejected") onDirectory?.(catalogueFiles[index], null);
     return [catalogueFiles[index], result.value || []];
   }));
 }

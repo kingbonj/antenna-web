@@ -338,12 +338,12 @@ dialog:has(.artwork-picker){width:min(760px,calc(100vw - 28px))}
   .topbar .search{order:4;width:100%;min-height:39px}
   #install{padding:6px 10px;min-height:35px;font-size:12px}
   main{padding-top:20px}
-  .hero{min-height:249px;margin-bottom:19px}
+  .hero{min-height:205px;margin-bottom:16px}
   .hero img{width:77%;opacity:.75}
   .hero .hero-cover{display:none}
   .hero::after{background:linear-gradient(90deg,#21332f 10%,#263930ce 43%,#243b2d20 100%)}
-  .hero-copy{max-width:89%;padding:26px 20px}
-  .hero h2{font-size:clamp(48px,13vw,71px)}
+  .hero-copy{max-width:93%;padding:18px 16px}
+  .hero h2{font-size:clamp(38px,10vw,57px)}
   .hero-sub{font-size:13px}
   .chip-hero::after{background:linear-gradient(90deg,#302332 8%,#302332c9 48%,#30233212 100%)}
   .otr-hero::after{background:linear-gradient(90deg,#35271e 8%,#35271ec9 48%,#35271e12 100%)}
@@ -390,3 +390,4 @@ dialog:has(.artwork-picker){width:min(760px,calc(100vw - 28px))}
   .sidebar nav a[data-nav=chipplayer]{padding-inline:0;letter-spacing:-.025em}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;scroll-behavior:auto!important}}
+::view-transition-group(root){animation-duration:140ms}
