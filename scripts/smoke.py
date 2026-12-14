@@ -312,6 +312,79 @@ def mobile(browser, base, output):
     page.close()
 
 
+def navigation_preferences(browser, base):
+    default = ["stations", "favorites", "podcasts", "otr", "chipplayer", "signals"]
+    context = browser.new_context(viewport={"width": 1280, "height": 900})
+    page = context.new_page()
+    page.goto(base, wait_until="domcontentloaded")
+    expect(page.get_by_role("heading", name="Discover radio")).to_be_visible()
+    tabs = page.locator("#navigation [data-nav]")
+    order = "tabs => tabs.map(tab => tab.dataset.nav)"
+    assert tabs.evaluate_all(order) == default
+    signals = page.locator('#navigation [data-nav="signals"]')
+    stations = page.locator('#navigation [data-nav="stations"]')
+    start, finish = signals.bounding_box(), stations.bounding_box()
+    page.mouse.move(start["x"] + start["width"] / 2, start["y"] + start["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(finish["x"] + finish["width"] / 2, finish["y"] + finish["height"] / 4, steps=12)
+    page.mouse.up()
+    assert tabs.evaluate_all(order) == ["signals", *default[:-1]]
+    expect(stations).to_have_attribute("aria-current", "page")
+    stations.focus()
+    stations.press("Control+Shift+ArrowDown")
+    assert tabs.evaluate_all(order) == ["signals", "favorites", "stations", *default[2:-1]]
+    expect(stations).to_be_focused()
+
+    page.get_by_role("link", name="Settings", exact=True).filter(visible=True).click()
+    landing = page.get_by_role("combobox", name="Landing page")
+    expect(landing).to_have_value("stations")
+    landing.select_option("chipplayer")
+    page.get_by_role("button", name="Reorder tabs").click()
+    dialog = page.get_by_role("dialog", name="Reorder tabs")
+    dialog.get_by_role("button", name="Move Chipplayer up").click()
+    assert tabs.evaluate_all(order) == ["signals", "favorites", "stations", "podcasts", "chipplayer", "otr"]
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    page.reload(wait_until="domcontentloaded")
+    expect(landing).to_have_value("chipplayer")
+
+    launched = context.new_page()
+    launched.goto(base, wait_until="domcontentloaded")
+    expect(launched.get_by_role("heading", name="Chipplayer", exact=True)).to_be_visible()
+    assert launched.locator("#navigation [data-nav]").evaluate_all(order) == tabs.evaluate_all(order)
+    launched.goto(base + "#signals", wait_until="domcontentloaded")
+    expect(launched.get_by_role("button", name="All feeds", exact=True)).to_be_visible()
+    shared = urlencode({"station": "https://fixture.example/launch.mp3", "name": "Shared Station"})
+    launched.goto(f"{base}?{shared}", wait_until="domcontentloaded")
+    expect(launched.get_by_role("button", name="Play Shared Station", exact=True)).to_be_visible()
+    landing.select_option("history")
+    launched.goto(base, wait_until="domcontentloaded")
+    expect(launched.get_by_role("heading", name="History", exact=True)).to_be_visible()
+    context.close()
+
+    touch = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    page = touch.new_page()
+    page.goto(base, wait_until="domcontentloaded")
+    expect(page.get_by_role("heading", name="Discover radio")).to_be_visible()
+    session = touch.new_cdp_session(page)
+    start, finish = [page.locator(f'#navigation [data-nav="{tab}"]').bounding_box() for tab in ("stations", "signals")]
+    x0, x1 = start["x"] + start["width"] / 2, finish["x"] + finish["width"] * .75
+    y = start["y"] + start["height"] / 2
+    session.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x0, "y": y}]})
+    for step in range(1, 8):
+        session.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x0 + (x1 - x0) * step / 7, "y": y}]})
+    session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    assert page.locator("#navigation [data-nav]").evaluate_all(order) == [*default[1:], "stations"]
+    page.get_by_role("link", name="Signals", exact=True).tap()
+    expect(page.get_by_role("button", name="All feeds", exact=True)).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    page.get_by_role("link", name="Settings", exact=True).filter(visible=True).tap()
+    page.get_by_role("button", name="Reorder tabs").tap()
+    dialog = page.get_by_role("dialog", name="Reorder tabs")
+    expect(dialog).to_be_visible()
+    assert dialog.evaluate("node => node.scrollWidth === node.clientWidth")
+    touch.close()
+
+
 def radio_discovery(browser, base):
     context = browser.new_context(viewport={"width": 320, "height": 740}, is_mobile=True, has_touch=True)
     page = context.new_page()
@@ -1895,6 +1968,7 @@ def main():
                 featured_artwork(browser, base, root)
                 featured_catalogue_search(browser, base)
                 if args.engine == "chromium":
+                    navigation_preferences(browser, base)
                     stale_app_shell(browser, base)
                     copy_links(browser, base)
                     chat_conversation(browser, base)
@@ -1910,6 +1984,7 @@ def main():
                 print("chromium: station and player clipboard checks passed")
                 print("chromium: ChatGPT conversation preference, clipboard handoff and fallback passed")
                 print("chromium: startup with stale HTML and reload from the updated cached shell passed")
+                print("chromium: mouse, touch and keyboard tab reordering, saved landing page and shared links passed")
                 print("chromium: settings preferences, offline catalogue, and independent library and app updates passed")
                 print("chromium: native notification opt-in and desktop install control checks passed")
                 print("chromium: track-change notifications, live radio metadata and playback history checks passed")

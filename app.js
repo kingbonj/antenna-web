@@ -6,6 +6,7 @@ import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=10";
 import {Player, formatTime} from "./player.js?v=26";
 import {chatConversationUrl, chatExcerpt, chatPrompt} from "./chat-prompts.js?v=1";
+import {tabReordering} from "./navigation.js?v=1";
 import {currentDownloads, storeDownloads, downloadListKey, downloadRevision, runDownloadWork,
   fetchEpisode, saveEpisode, offlineEpisode, eraseEpisode, eraseCachedEpisode, openDownloadFolder} from "./offline.js?v=3";
 import {readCatalogue, catalogueHash, storedCatalogue, storeCatalogue, checkAppBuild} from "./updates.js?v=2";
@@ -24,6 +25,7 @@ if (!askTrack.isConnected) node("copy-track").after(askTrack);
 const standaloneMode = matchMedia("(display-mode: standalone)");
 const routes = {stations:"Stations", favorites:"Favorites", podcasts:"Podcasts", otr:"Old Time Radio", chipplayer:"Chipplayer",
   signals:"Signals", history:"History", settings:"Settings"};
+const mainTabs = ["stations", "favorites", "podcasts", "otr", "chipplayer", "signals"];
 const defaultViews = {stations:"tiles", favorites:"tiles", podcasts:"list", otr:"list", chipplayer:"list", signals:"list", history:"list"};
 const searchLabels = {stations:"Search stations or genres", favorites:"Search favorites", podcasts:"Search podcasts",
   otr:"Search the radio archive", chipplayer:"Search tracks, game titles or artists", signals:"Search RSS feeds", history:"Search playback history"};
@@ -48,6 +50,12 @@ function signalDays(value) {
   return Number.isSafeInteger(value) && value > 0 ? value : defaultSignalDays;
 }
 
+function navigationSettingsOf(value) {
+  const savedOrder = Array.isArray(value?.order) ? value.order.filter((tab) => mainTabs.includes(tab)) : [];
+  return {order:[...new Set([...savedOrder, ...mainTabs])],
+    landing:typeof value?.landing === "string" && Object.hasOwn(routes, value.landing) ? value.landing : "stations"};
+}
+
 const library = {
   favorites:Array.isArray(stored.favorites) ? stored.favorites : [],
   history:playbackHistory(stored),
@@ -56,7 +64,7 @@ const library = {
   downloads:currentDownloads(Array.isArray(stored.downloads) ? stored.downloads : []),
   settings:{theme:"dark", accent:"amber", volume:0.8, relay:false, ...stored.settings,
     views:{...stored.settings?.views}, featured:{...stored.settings?.featured}, artwork:{...stored.settings?.artwork},
-    signalDays:signalDays(stored.settings?.signalDays)},
+    signalDays:signalDays(stored.settings?.signalDays), navigation:navigationSettingsOf(stored.settings?.navigation)},
 };
 const notificationKey = "antenna-desktop-notifications";
 const chatConversationKey = "antenna-chatgpt-conversation";
@@ -104,8 +112,13 @@ let openingDownloadFolder = false;
 let chipConversion = null;
 const updateState = {app:{busy:false, message:"", build:null}, catalogue:{busy:false, message:""}};
 const workerRegistration = navigator.serviceWorker?.register("./sw.js", {updateViaCache:"none"}).catch(() => null);
+const tabOrder = tabReordering(node("navigation"), () => library.settings.navigation.order, (order, moved) => {
+  library.settings.navigation.order = order;
+  save({navigationKey:"order"});
+  toast(`${routes[moved]} moved to position ${order.indexOf(moved) + 1}.`);
+});
 
-function save({featureKey, artworkKey, favorites = false, history = false} = {}) {
+function save({featureKey, artworkKey, favorites = false, history = false, navigationKey} = {}) {
   try {
     const {recent, ...current} = restore();
     library.history = playbackHistory({...current, recent});
@@ -122,11 +135,14 @@ function save({featureKey, artworkKey, favorites = false, history = false} = {})
       else delete artwork[artworkKey];
     }
     library.settings.artwork = artwork;
+    const navigation = navigationKey ? {...current.settings?.navigation, [navigationKey]:library.settings.navigation[navigationKey]} :
+      current.settings?.navigation;
+    library.settings.navigation = navigationSettingsOf(navigation);
     if (!history) library.settings.signalDays = signalDays(current.settings?.signalDays);
-    const next = featureKey || artworkKey || history ? {...library, ...current,
+    const next = featureKey || artworkKey || history || navigationKey ? {...library, ...current,
       settings:{...library.settings, ...current.settings, featured, artwork, signalDays:library.settings.signalDays}} :
       favorites ? {...library, ...current, favorites:library.favorites} : library;
-    localStorage.setItem(storageKey, JSON.stringify(next));
+    localStorage.setItem(storageKey, JSON.stringify({...next, settings:{...next.settings, navigation}}));
   } catch {
     toast("Browser storage is full or unavailable.");
   }
@@ -137,7 +153,8 @@ function changePlaybackHistory(update) {
     const {recent, ...current} = restore();
     const history = update(playbackHistory({...current, recent}));
     if (!history) return false;
-    localStorage.setItem(storageKey, JSON.stringify({...library, ...current, history}));
+    const settings = current.settings ?? {...library.settings, navigation:undefined};
+    localStorage.setItem(storageKey, JSON.stringify({...library, ...current, history, settings}));
     library.history = history;
     if (route === "history") render();
     return true;
@@ -2272,6 +2289,56 @@ function chatSettings() {
   return section;
 }
 
+function showTabOrder() {
+  const list = element("ol", "tab-order-list");
+
+  function refresh(focusTab, direction) {
+    const order = library.settings.navigation.order;
+    let nextFocus;
+    list.replaceChildren(...order.map((tab, index) => {
+      const row = element("li");
+      const controls = element("div", "tab-order-controls");
+      const up = button("Up", () => move(tab, -1), {title:`Move ${routes[tab]} up`, className:"button small outlined"});
+      const down = button("Down", () => move(tab, 1), {title:`Move ${routes[tab]} down`, className:"button small outlined"});
+      up.disabled = index === 0;
+      down.disabled = index === order.length - 1;
+      controls.append(up, down);
+      row.append(element("span", "", routes[tab]), controls);
+      if (tab === focusTab) nextFocus = direction < 0 ? (up.disabled ? down : up) : (down.disabled ? up : down);
+      return row;
+    }));
+    nextFocus?.focus();
+  }
+
+  function move(tab, direction) {
+    tabOrder.step(tab, direction);
+    refresh(tab, direction);
+  }
+
+  refresh();
+  openDialog("Reorder tabs", list, [], () => list.querySelector("button:not(:disabled)")?.focus());
+}
+
+function navigationSettings() {
+  const section = settingsSection("Navigation");
+  const landing = element("select");
+  for (const [key, label] of Object.entries(routes)) {
+    const option = element("option", "", label);
+    option.value = key;
+    landing.append(option);
+  }
+  landing.value = library.settings.navigation.landing;
+  landing.addEventListener("change", () => {
+    library.settings.navigation.landing = landing.value;
+    save({navigationKey:"landing"});
+  });
+  const choices = element("div", "settings-choices navigation-settings");
+  choices.append(labeledField("Landing page", landing), button("Reorder tabs", showTabOrder,
+    {symbol:"list", className:"button small outlined"}));
+  section.append(choices, element("p", "settings-description", "The landing page opens when you launch Antenna. Drag the main tabs to change their order."));
+  return section;
+}
+
 function settingsPage() {
   const page = element("div", "settings-page");
   const heading = element("header", "page-head");
@@ -2348,7 +2415,7 @@ function settingsPage() {
     externalLink("Credits", `${project}/blob/main/NOTICE.md`));
   about.append(identity, element("p", "settings-description", "An installable app for live radio, podcasts, Old Time Radio, chiptunes and RSS, ported from Antenna for Android."), links);
   page.append(heading, featuredBanner("", "Antenna", "Appearance, downloads and updates", asset("radio"), [], "settings-hero", "settings:banner"),
-    appearance, updates, downloadsSettings(), notificationsSettings(), chatSettings(), feeds, about);
+    navigationSettings(), appearance, updates, downloadsSettings(), notificationsSettings(), chatSettings(), feeds, about);
   return page;
 }
 
@@ -2442,11 +2509,14 @@ function setQuery(value) {
 
 function navigate() {
   const part = location.hash.slice(1);
-  if (part === "content") return;
+  if (part === "content" && main.dataset.section) return;
   if (dialog.open && dialog.querySelector(".artwork-picker")) dialog.close();
   timelineController?.abort();
   timelineController = null;
-  route = Object.hasOwn(routes,part) ? part : "stations";
+  const params = new URLSearchParams(location.search);
+  const sharedStation = httpsUrl(params.get("station"));
+  const landing = sharedStation ? "stations" : library.settings.navigation.landing;
+  route = Object.hasOwn(routes, part) ? part : !part || part === "content" ? landing : "stations";
   detailController?.abort();
   detail = article = articleReturn = null;
   if (route === "signals") signalSection = "timeline";
@@ -2454,7 +2524,7 @@ function navigate() {
   genre = null;
   showAll = false;
   updateSearch();
-  const game = route === "chipplayer" && chipGame(new URLSearchParams(location.search).get("game"));
+  const game = route === "chipplayer" && chipGame(params.get("game"));
   if (game) return openChipGame(game, undefined, false);
   window.scrollTo(0,0);
   if (onTimeline()) void refreshTimeline();
@@ -2553,6 +2623,9 @@ window.addEventListener("storage", (event) => {
     const artwork = {...current.settings?.artwork};
     const history = playbackHistory(current);
     const days = signalDays(current.settings?.signalDays);
+    const navigation = navigationSettingsOf(current.settings?.navigation);
+    const orderChanged = navigation.order.some((tab, index) => library.settings.navigation.order[index] !== tab);
+    const landingChanged = navigation.landing !== library.settings.navigation.landing;
     const historyChanged = days !== library.settings.signalDays;
     const changed = JSON.stringify(favorites) !== JSON.stringify(library.favorites) ||
       JSON.stringify(featured) !== JSON.stringify(library.settings.featured) || JSON.stringify(artwork) !== JSON.stringify(library.settings.artwork);
@@ -2560,9 +2633,12 @@ window.addEventListener("storage", (event) => {
     library.favorites = favorites;
     library.settings.featured = featured;
     library.settings.artwork = artwork;
+    library.settings.navigation = navigation;
     library.history = history;
+    if (orderChanged) tabOrder.applyOrder();
     if (historyChanged) updateArticleHistory(days);
-    if (changed || historyChanged || historyChangedInLibrary && ["history", "stations"].includes(route)) render();
+    if (changed || historyChanged || landingChanged && route === "settings" ||
+        historyChangedInLibrary && ["history", "stations"].includes(route)) render();
     if (historyChanged) {
       if (onTimeline()) void refreshTimeline();
       else refreshFeedHistory();
@@ -2580,6 +2656,7 @@ node("install").hidden = Boolean(window.antennaDesktop || standaloneMode.matches
 
 async function boot() {
   applyTheme();
+  tabOrder.applyOrder();
   connectivity();
   let snapshot;
   try {

@@ -40,6 +40,11 @@ input[type=range]{accent-color:var(--accent);min-width:0}
 .sidebar a[data-nav]:hover{color:var(--text);background:var(--raised)}
 a[data-nav][aria-current=page]{color:var(--accent);background:var(--raised)}
 .sidebar a[data-nav][aria-current=page]{color:var(--accent)}
+#navigation a[data-nav]{position:relative;touch-action:pan-x;user-select:none}
+#navigation a[data-tab-dragging]{opacity:.55;cursor:grabbing}
+#navigation a[data-drop-side]::after{content:"";position:absolute;inset-inline:5px;height:3px;border-radius:2px;background:var(--accent);pointer-events:none}
+#navigation a[data-drop-side=before]::after{top:-3px}
+#navigation a[data-drop-side=after]::after{bottom:-3px}
 .sidebar-bottom{margin-top:auto;display:grid;gap:11px}
 .connection{display:flex;align-items:center;gap:9px;padding:12px 13px 2px;border-top:1px solid var(--edge);color:var(--muted);font-size:13px}
 .connection i{width:7px;height:7px;border-radius:50%;background:var(--live)}
@@ -213,6 +218,13 @@ main[data-view=tiles] .chip-track-copy .result-main{padding-bottom:0}
 .settings-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .settings-choices label{display:grid;gap:6px;font-weight:650}
 .settings-choices select,.settings-choices input{width:100%;min-width:0;min-height:41px;padding:6px 9px;border:1px solid var(--edge);border-radius:9px;color:var(--text);background:var(--rail)}
+.navigation-settings{grid-template-columns:minmax(0,17rem) auto;align-items:end;justify-content:start}
+.navigation-settings .button{justify-self:start;min-height:41px}
+.tab-order-list{display:grid;gap:6px;padding:0;margin:0;list-style:none}
+.tab-order-list li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 7px;border:1px solid var(--edge);border-radius:9px}
+.tab-order-list li>span{min-width:0;overflow-wrap:anywhere}
+.tab-order-controls{display:flex;gap:4px;flex:none}
+.tab-order-controls .button{min-width:44px;padding-inline:7px}
 .chat-settings{grid-template-columns:minmax(0,1fr);justify-items:start}
 .chat-settings label{width:100%}
 .settings-update{display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap}
@@ -306,6 +318,10 @@ dialog:has(.artwork-picker){width:min(760px,calc(100vw - 28px))}
   .sidebar nav{margin:0;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));height:54px;gap:1px;padding:3px 0}
   .sidebar nav a[data-nav]{flex-direction:column;justify-content:center;min-height:0;padding:2px 4px;gap:0;font-size:11px}
   .sidebar nav a svg{width:18px;height:18px}
+  #navigation a[data-nav]{touch-action:pan-y}
+  #navigation a[data-drop-side]::after{inset:4px auto;width:3px;height:auto}
+  #navigation a[data-drop-side=before]::after{left:0}
+  #navigation a[data-drop-side=after]::after{right:0}
   .workspace{padding-bottom:calc(var(--player-height) + 54px + env(safe-area-inset-bottom))}
   .player{bottom:calc(54px + env(safe-area-inset-bottom));padding:6px 15px}
   #toast{bottom:calc(var(--player-height) + 65px + env(safe-area-inset-bottom))}
