@@ -268,7 +268,7 @@ const player = new Player({
   remember:(volume) => void saveSetting("volume", volume),
   presentationChanged:() => cover.update(),
 });
-const cover = nowPlayingCover(player, displayDate);
+const cover = nowPlayingCover(player, {displayDate, copyLink, stationAt:(address) => stations.find(({url}) => url === address)});
 
 function applyVolume() {
   player.audio.volume = Math.max(0, Math.min(1, Number(library.settings.volume) || 0));

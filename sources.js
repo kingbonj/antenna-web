@@ -88,10 +88,14 @@ export function normalizeStation(data) {
   const name = data.name.trim().slice(0, 160);
   const tags = String(data.tags || "").slice(0, 500);
   const key = Object.keys(artwork).find((kind) => artwork[kind].test(tags + " " + name)) || "radio";
+  const bitrate = Number(data.bitrate);
+  const codec = typeof data.codec === "string" ? data.codec.trim().slice(0, 32) : "";
   return {
     id: data.stationuuid || stream, kind: "radio", title: name, url: stream,
     ...(original && original !== stream ? {alternateUrl:original} : {}),
     site: safeUrl(data.homepage), image: httpsUrl(data.favicon), art: `./assets/${key}.webp`,
+    ...(Number.isFinite(bitrate) && bitrate > 0 && {bitrate}),
+    ...(codec && {codec}),
     country: data.country || "", countrycode: data.countrycode || "", tags, language: data.language || "",
     detail: [data.country, data.bitrate > 0 && `${data.bitrate} kbps`].filter(Boolean).join(" · ") || "Internet radio",
     score: Number(data.clickcount) || 0,

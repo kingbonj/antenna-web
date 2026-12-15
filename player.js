@@ -37,6 +37,7 @@ export class Player {
     this.blobUrl = "";
     this.radioStart = null;
     this.radioSource = "";
+    this.radioInfo = null;
     this.pendingChip = null;
     this.chipStream = null;
     this.playButton = el("play-pause");
@@ -181,6 +182,7 @@ export class Player {
     this.currentSong = null;
     this.radioStart = null;
     this.radioSource = "";
+    this.radioInfo = null;
     this.queue = queue.filter((item) => item.url);
     this.track = track;
     this.audio.pause();
@@ -277,7 +279,13 @@ export class Player {
     const monitor = {source, controller:new AbortController()};
     this.radioMonitor = monitor;
     const {signal} = monitor.controller;
-    const readSong = radioSongReader(source);
+    const readSong = radioSongReader(source, (info) => {
+      if (signal.aborted || this.audio.paused || this.audio.currentSrc !== source) return;
+      const previous = this.radioInfo?.address === source ? this.radioInfo : {};
+      const reported = Object.fromEntries(Object.entries(info).filter(([, value]) => value !== undefined && value !== ""));
+      this.radioInfo = {...previous, ...reported, address:source};
+      this.presentationChanged();
+    });
     let failed = false;
     const poll = async () => {
       try {
@@ -330,8 +338,8 @@ export class Player {
     this.updateControls();
     try {
       for (const [index, source] of sources.entries()) {
-        this.status(index ? "Trying another stream…" : "Connecting…");
         if (this.audio.src !== source || this.audio.error) this.audio.src = source;
+        this.status(index ? "Trying another stream…" : "Connecting…");
         let timer;
         try {
           const deadline = new Promise((_, reject) => {

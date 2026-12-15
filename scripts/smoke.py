@@ -218,8 +218,10 @@ def run(browser, base, output, offline_audio):
     cover = page.get_by_role("dialog", name="Now playing")
     expect(cover.get_by_role("heading", name="Classic Vinyl HD")).to_be_visible()
     expect(cover.get_by_text("Live radio", exact=True)).to_be_visible()
+    expect(cover.get_by_role("region", name="Stream details")).to_be_visible()
     expect(cover.locator("#player-art")).to_be_visible()
     expect(cover.get_by_role("button", name="Collapse player")).to_be_focused()
+    assert not cover.get_by_role("button", name="Collapse player").inner_text()
     expect(cover.get_by_role("button", name="Pause", exact=True)).to_be_enabled()
     expect(cover.get_by_role("slider", name="Seek")).to_have_count(0)
     cover.get_by_role("button", name="Mute", exact=True).click()
@@ -668,7 +670,7 @@ def stream_recovery(browser, base):
     old_zeno_url = "https://stream-159.zeno.fm/qb1zvsykm98uv?zt=expired"
     zeno_url = "https://stream.zeno.fm/qb1zvsykm98uv"
     live365_url = "https://streaming.live365.com/a35569"
-    station = {"name": "Backup Radio", "url_resolved": stalled_url, "url": alternate_url}
+    station = {"name": "Backup Radio", "url_resolved": stalled_url, "url": alternate_url, "codec": "MP3", "bitrate": 256}
     refreshed = {"stationuuid": "refresh-station", "name": "Changing Radio", "url_resolved": broken_url}
     page.route("**/json/stations/search?*", lambda route: route.fulfill(json=[station, refreshed], headers=headers))
     stalled = []
@@ -698,6 +700,15 @@ def stream_recovery(browser, base):
     expect(page.locator("#audio")).to_have_attribute("src", alternate_url)
     page.wait_for_function("document.getElementById('audio').currentTime > 0")
     assert len(stalled) == 2
+    page.get_by_role("button", name="Expand Now Playing").tap()
+    cover = page.get_by_role("dialog", name="Now playing")
+    stream = cover.get_by_role("region", name="Stream details")
+    expect(stream.locator("code")).to_have_text(alternate_url)
+    expect(stream.get_by_text("WAV", exact=True)).to_be_visible()
+    expect(stream.get_by_text("256 kbps", exact=False)).to_have_count(0)
+    assert cover.evaluate("dialog => dialog.scrollWidth === dialog.clientWidth")
+    cover.get_by_role("button", name="Collapse player").tap()
+    expect(cover).to_be_hidden()
 
     search = page.get_by_role("searchbox", name="Search stations or genres")
     search.fill("Changing Radio")
@@ -2053,6 +2064,14 @@ def rainwave_metadata(browser, base):
     cover = page.get_by_role("dialog", name="Now playing")
     expect(cover.get_by_role("heading", name="Fixture Radio Song")).to_be_visible()
     expect(cover.get_by_text("First Artist, Second Artist · Rainwave Game")).to_be_visible()
+    stream_details = cover.get_by_role("region", name="Stream details")
+    expect(stream_details.get_by_text("112 kbps · Catalogue", exact=True)).to_be_visible()
+    expect(stream_details.locator("code")).to_have_text(streams[0])
+    page.evaluate("""Object.defineProperty(navigator, 'clipboard', {
+        configurable:true, value:{writeText:async text => { window.copiedStream = text; }}
+    })""")
+    stream_details.get_by_role("button", name="Copy stream address").click()
+    assert page.evaluate("window.copiedStream") == streams[0]
     title[0] = "Next Rainwave Song"
     page.clock.fast_forward(31000)
     expect(detail).to_have_text("First Artist, Second Artist · Next Rainwave Song")
@@ -2097,6 +2116,7 @@ def suggested_radio(browser, base, playback=False):
         page.route("https://stream.nightride.fm/status-json.xsl", lambda route: route.fulfill(
             headers={"Access-Control-Allow-Origin": "*"}, json={"icestats": {"source": {
                 "listenurl": "http://lissen.to:8000/nightride.mp3", "title": "An official station’s track",
+                "audio_bitrate": 192000, "audio_info": "channels=2;samplerate=44100", "server_type": "audio/mpeg", "listeners": 0,
             }}}
         ))
     page.goto(base + "#stations", wait_until="domcontentloaded")
@@ -2114,6 +2134,16 @@ def suggested_radio(browser, base, playback=False):
         nightride.get_by_role("button", name=re.compile("^Play Nightride FM")).tap()
         expect(page.locator("#audio")).to_have_attribute("src", stream)
         expect(page.locator("#track-detail")).to_have_text("An official station’s track")
+        page.get_by_role("button", name="Expand Now Playing").tap()
+        cover = page.get_by_role("dialog", name="Now playing")
+        details = cover.get_by_role("region", name="Stream details")
+        expect(details.locator("code")).to_have_text(stream)
+        for value in ["MP3", "192 kbps", "44.1 kHz", "Stereo", "0", "HTTPS"]:
+            expect(details.get_by_text(value, exact=True)).to_be_visible()
+        expect(details.get_by_text("320 kbps", exact=False)).to_have_count(0)
+        expect(details.get_by_role("link", name="Station website")).to_have_attribute("href", "https://nightride.fm/")
+        cover.get_by_role("button", name="Collapse player").tap()
+        expect(cover).to_be_hidden()
 
     page.wait_for_function("navigator.serviceWorker.controller !== null")
     page.evaluate("""async () => {

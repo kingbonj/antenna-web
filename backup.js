@@ -34,6 +34,10 @@ function itemConfig(item, kinds) {
   for (const key of ["episodeNumber", "seconds"]) {
     if (Number.isFinite(item[key]) && item[key] >= 0) result[key] = item[key];
   }
+  if (item.kind === "radio") {
+    if (Number.isFinite(item.bitrate) && item.bitrate > 0) result.bitrate = item.bitrate;
+    if (text(item.codec, 32)) result.codec = text(item.codec, 32);
+  }
   if (engines.includes(item.engine)) result.engine = item.engine;
   return result;
 }

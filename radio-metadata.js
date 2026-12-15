@@ -3,6 +3,11 @@ const maxIcyInterval = 128 * 1024;
 const maxIcyMetadata = 255 * 16;
 const rainwaveStations = new Map([["game", 1], ["ocremix", 2], ["covers", 3], ["chiptune", 4], ["all", 5], ["chill", 6]]);
 
+function streamNumber(...values) {
+  return values.filter((value) => typeof value === "number" || typeof value === "string" && value.trim())
+    .map(Number).find((value) => Number.isFinite(value) && value > 0);
+}
+
 function songText(value) {
   return typeof value === "string" ? value.replace(/\p{Cc}/gu, " ").trim().slice(0, 220) : "";
 }
@@ -35,7 +40,7 @@ async function rainwaveSong(sid, signal) {
   return title ? {title, artist:songText(artists.join(", "))} : null;
 }
 
-async function icecastSong(stream, signal) {
+async function icecastSong(stream, signal, reportStream) {
   const endpoint = new URL("/status-json.xsl", stream);
   const response = await fetch(endpoint, {credentials:"omit", cache:"no-store", signal});
   if (!response.ok || !/^(?:application\/(?:[\w.+-]*\+)?json|text\/plain)\b/i.test(response.headers.get("content-type") || "")) {
@@ -50,13 +55,26 @@ async function icecastSong(stream, signal) {
     return typeof address === "string" && mountPath(address, endpoint) === mount;
   });
   if (!match) throw new Error("No metadata for this radio stream");
+  if (reportStream) {
+    const audio = new URLSearchParams(String(match.audio_info || "").replaceAll(";", "&"));
+    const bits = streamNumber(match.audio_bitrate);
+    const listeners = match.listeners === 0 || match.listeners === "0" ? 0 : streamNumber(match.listeners);
+    reportStream({
+      bitrate: bits ? bits / 1000 : streamNumber(match.bitrate, match["ice-bitrate"], audio.get("bitrate"), audio.get("ice-bitrate")),
+      sampleRate: streamNumber(match.audio_samplerate, match.samplerate, match["ice-samplerate"], audio.get("samplerate"), audio.get("ice-samplerate")),
+      channels: streamNumber(match.audio_channels, match.channels, match["ice-channels"], audio.get("channels"), audio.get("ice-channels")),
+      mimeType: songText(match.server_type), subtype: songText(match.subtype), genre: songText(match.genre), listeners,
+    });
+  }
   const title = songText(match.title);
   const artist = songText(match.artist);
   return title ? {title, artist} : null;
 }
 
-async function icySong(stream, signal) {
+async function icySong(stream, signal, reportStream) {
   const response = await fetch(stream, {headers:{"Icy-MetaData":"1"}, credentials:"omit", cache:"no-store", signal});
+  if (response.ok && reportStream) reportStream({bitrate:streamNumber(response.headers.get("icy-br")),
+    mimeType:songText(response.headers.get("content-type")), genre:songText(response.headers.get("icy-genre"))});
   let skip = Number(response.headers.get("icy-metaint"));
   if (!response.ok || !response.body || !Number.isInteger(skip) || skip < 1 || skip > maxIcyInterval) {
     void response.body?.cancel().catch(() => {});
@@ -89,7 +107,7 @@ async function icySong(stream, signal) {
   return title ? {title, artist:""} : null;
 }
 
-export function radioSongReader(stream) {
+export function radioSongReader(stream, reportStream) {
   const sid = rainwaveStations.get(rainwaveChannel(stream));
   let read;
   return async (signal) => {
@@ -102,10 +120,10 @@ export function radioSongReader(stream) {
         if (signal.aborted) throw error;
       }
     }
-    if (read) return read(stream, withTimeout());
+    if (read) return read(stream, withTimeout(), reportStream);
     let icecastAvailable = false;
     try {
-      const song = await icecastSong(stream, withTimeout());
+      const song = await icecastSong(stream, withTimeout(), reportStream);
       if (song) {
         read = icecastSong;
         return song;
@@ -115,7 +133,7 @@ export function radioSongReader(stream) {
       if (signal.aborted) throw error;
     }
     try {
-      const song = await icySong(stream, withTimeout());
+      const song = await icySong(stream, withTimeout(), reportStream);
       read = icySong;
       return song;
     } catch (error) {
