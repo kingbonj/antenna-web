@@ -1981,7 +1981,11 @@ def icy_metadata(browser, base):
         const {radioSongReader} = await import('./radio-metadata.js?v=1');
         const calls = [];
         let emptyMount = false;
+        const networkFetch = window.fetch.bind(window);
         window.fetch = async (url, options) => {
+            if (new URL(url instanceof Request ? url.url : url, location.href).origin !== 'https://radio.example') {
+                return networkFetch(url, options);
+            }
             calls.push([String(url), options.headers?.['Icy-MetaData']]);
             if (String(url).endsWith('status-json.xsl')) return emptyMount ?
                 Response.json({icestats:{source:{listenurl:'https://radio.example/live'}}}) : new Response(null, {status:404});
