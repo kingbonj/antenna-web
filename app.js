@@ -6,6 +6,7 @@ import {safeUrl, httpsUrl, libraryKey, normalizeStation, matches, stationGenres,
   searchOtr, loadOtr, articleIsRecent, expandArticle, resultPageSize} from "./sources.js?v=11";
 import {podcastEpisodes} from "./podcast-episodes.js?v=1";
 import {Player, formatTime} from "./player.js?v=28";
+import {nowPlayingCover} from "./now-playing.js?v=1";
 import {chatConversationUrl, chatExcerpt, chatPrompt} from "./chat-prompts.js?v=1";
 import {tabReordering} from "./navigation.js?v=2";
 import {legacyLibrary, readLibrary, updateLibrary, watchLibrary, recentFeeds, storeRecentFeed} from "./library.js?v=1";
@@ -265,7 +266,9 @@ const player = new Player({
   copy:(track) => copyLink(itemLink(track)), favorite:(track) => toggleFavorite(track),
   played:recordPlayback,
   remember:(volume) => void saveSetting("volume", volume),
+  presentationChanged:() => cover.update(),
 });
+const cover = nowPlayingCover(player, displayDate);
 
 function applyVolume() {
   player.audio.volume = Math.max(0, Math.min(1, Number(library.settings.volume) || 0));
@@ -1158,6 +1161,7 @@ async function openChatPrompt(event, prompt) {
   const conversation = readChatConversation();
   setChatDestination(event.currentTarget, conversation);
   if (!conversation) {
+    cover.collapse(false);
     const focus = () => node("chat-conversation-url")?.focus();
     if (route === "settings") focus();
     else {
@@ -1894,6 +1898,7 @@ async function refreshArticle() {
 function navigationKey(command) {
   if (command === "back") {
     if (dialog.open) dialog.close();
+    else if (cover.open) cover.collapse();
     else if (detail || article) back();
     else history.back();
   } else if (command === "refresh") {
@@ -1985,6 +1990,9 @@ async function openFeed(source, useRelay = library.settings.relay || (source.kin
   try {
     const feed = await loadFeed(source, useRelay, ticket.signal, source.kind === "feed" ? articleCutoff() : undefined);
     if (ticket.signal.aborted) return;
+    if (source.kind === "podcast" && source.image) {
+      feed.items = feed.items.map((episode) => episode.image ? episode : {...episode, image:source.image});
+    }
     detail = {source, feed, days, useRelay, rememberRelay, limit:resultPageSize};
     if (source.kind === "feed" && knownFeed(source)) {
       rememberTimelineFeed(key, feed, days);
@@ -2857,6 +2865,7 @@ function setQuery(value) {
 function navigate() {
   const part = location.hash.slice(1);
   if (part === "content" && main.dataset.section) return;
+  cover.collapse(false);
   if (dialog.open && dialog.querySelector(".artwork-picker")) dialog.close();
   timelineController?.abort();
   timelineController = null;

@@ -165,9 +165,21 @@ def run(browser, base, output, offline_audio):
     }
     context.add_init_script(f"""(() => {{
         const fixtureResponses = {json.dumps(fixtures)};
+        // Use a real local WAV so WebKit's media backend can load it without interception.
+        const mediaSrc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+        Object.defineProperty(HTMLMediaElement.prototype, 'src', {{
+            ...mediaSrc,
+            set(value) {{
+                mediaSrc.set.call(this, value === 'https://icecast.walmradio.com:8443/classic' ?
+                    new URL('./_test_audio.wav', location.href).href : value);
+            }},
+        }});
         const networkFetch = window.fetch.bind(window);
         window.fetch = (input, options) => {{
             const url = new URL(input instanceof Request ? input.url : input, location.href);
+            if (url.origin === location.origin && url.pathname === '/status-json.xsl') {{
+                return Promise.resolve(new Response('{{"icestats":{{"source":[]}}}}'));
+            }}
             if (['/blocked.xml', '/unavailable.xml'].includes(url.pathname)) return Promise.reject(new TypeError('Feed blocked'));
             const body = fixtureResponses[url.origin + url.pathname];
             if (body && navigator.onLine) {{
@@ -187,10 +199,6 @@ def run(browser, base, output, offline_audio):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     cors = {"Access-Control-Allow-Origin": "*"}
-    def audio_response(route):
-        route.fulfill(body=audio_fixture(), content_type="audio/wav", headers=cors)
-
-    page.route("https://icecast.walmradio.com:8443/classic", audio_response)
     page.route("**/json/stations/search?*", lambda route: route.fulfill(json=[], headers=cors))
     page.goto(base, wait_until="domcontentloaded")
     expect(page.get_by_role("heading", name="Discover radio")).to_be_visible()
@@ -205,6 +213,29 @@ def run(browser, base, output, offline_audio):
     page.get_by_role("button", name="Play station").click()
     expect(page.locator("#play-pause")).to_have_accessible_name("Pause")
     page.wait_for_function("document.getElementById('audio').currentTime > 0")
+    expand = page.get_by_role("button", name="Expand Now Playing")
+    expand.click()
+    cover = page.get_by_role("dialog", name="Now playing")
+    expect(cover.get_by_role("heading", name="Classic Vinyl HD")).to_be_visible()
+    expect(cover.get_by_text("Live radio", exact=True)).to_be_visible()
+    expect(cover.locator("#player-art")).to_be_visible()
+    expect(cover.get_by_role("button", name="Collapse player")).to_be_focused()
+    expect(cover.get_by_role("button", name="Pause", exact=True)).to_be_enabled()
+    expect(cover.get_by_role("slider", name="Seek")).to_have_count(0)
+    cover.get_by_role("button", name="Mute", exact=True).click()
+    expect(cover.get_by_role("button", name="Unmute")).to_be_visible()
+    cover.get_by_role("button", name="Unmute").click()
+    if output:
+        page.screenshot(path=str(output / "antenna-now-playing-desktop.png"), animations="disabled")
+    before = page.locator("#audio").evaluate("audio => ({time:audio.currentTime, source:audio.src})")
+    page.keyboard.press("Escape")
+    expect(cover).to_be_hidden()
+    expect(expand).to_be_focused()
+    assert page.locator("#audio").evaluate("(audio, before) => !audio.paused && audio.src === before.source && audio.currentTime >= before.time", before)
+    expand.press("Enter")
+    expect(cover.get_by_role("heading", name="Classic Vinyl HD")).to_be_visible()
+    cover.get_by_role("button", name="Collapse player").click()
+    expect(cover).to_be_hidden()
     layout_button(page, "List view").focus()
     layout_button(page, "List view").press("Enter")
     expect(layout_button(page, "List view")).to_be_focused()
@@ -330,6 +361,15 @@ def run(browser, base, output, offline_audio):
         if page.locator("#track-detail").inner_text() == "Press Play to listen":
             page.get_by_role("button", name="Play", exact=True).click()
         page.wait_for_function("document.getElementById('audio').currentTime > 0")
+        expand.click()
+        expect(cover.get_by_role("heading", name="Fixture episode", exact=True)).to_be_visible()
+        seek = cover.get_by_role("slider", name="Seek")
+        expect(seek).to_be_visible()
+        seek.fill("8")
+        page.wait_for_function("document.getElementById('audio').currentTime >= 8")
+        cover.get_by_role("button", name="Collapse player").click()
+        expect(cover).to_be_hidden()
+        expect(page.locator(".player #position")).to_be_visible()
     page.get_by_role("link", name="Favorites", exact=True).click()
     expect(layout_button(page, "List view")).to_have_attribute("aria-pressed", "true")
     page.get_by_role("link", name="Stations", exact=True).click()
@@ -344,6 +384,15 @@ def mobile(browser, base, output):
     expect(page.get_by_role("heading", name="Classic Vinyl HD")).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
     expect(page.get_by_role("link", name="Signals", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Expand Now Playing").tap()
+    cover = page.get_by_role("dialog", name="Now playing")
+    expect(cover.get_by_role("heading", name="Nothing playing")).to_be_visible()
+    expect(cover.get_by_role("slider", name="Volume")).to_be_visible()
+    assert cover.evaluate("dialog => dialog.scrollWidth === dialog.clientWidth")
+    if output:
+        page.screenshot(path=str(output / "antenna-now-playing-mobile.png"), animations="disabled")
+    cover.get_by_role("button", name="Collapse player").tap()
+    expect(cover).to_be_hidden()
     layout_button(page, "List view").tap()
     expect(page.locator(".shelf .station-grid").first).to_have_css("grid-auto-flow", "row")
     assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
@@ -1992,9 +2041,16 @@ def rainwave_metadata(browser, base):
     page.get_by_role("button", name="Play Rainwave Game").click()
     detail = page.locator("#track-detail")
     expect(detail).to_have_text("First Artist, Second Artist · Fixture Radio Song")
+    page.get_by_role("button", name="Expand Now Playing").click()
+    cover = page.get_by_role("dialog", name="Now playing")
+    expect(cover.get_by_role("heading", name="Fixture Radio Song")).to_be_visible()
+    expect(cover.get_by_text("First Artist, Second Artist · Rainwave Game")).to_be_visible()
     title[0] = "Next Rainwave Song"
     page.clock.fast_forward(31000)
     expect(detail).to_have_text("First Artist, Second Artist · Next Rainwave Song")
+    expect(cover.get_by_role("heading", name="Next Rainwave Song")).to_be_visible()
+    cover.get_by_role("button", name="Collapse player").click()
+    expect(cover).to_be_hidden()
     page.wait_for_function("window.trackNotices.some(({title}) => title === 'Next Rainwave Song')")
     page.get_by_role("link", name="History", exact=True).filter(visible=True).click()
     expect(page.locator(".result-title").first).to_have_text("Next Rainwave Song")

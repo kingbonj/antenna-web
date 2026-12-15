@@ -17,10 +17,11 @@ export function formatTime(seconds) {
 }
 
 export class Player {
-  constructor({volume, changed, notify, downloaded, copy, favorite, remember, played}) {
+  constructor({volume, changed, notify, downloaded, copy, favorite, remember, played, presentationChanged = () => {}}) {
     this.audio = el("audio");
     this.audio.volume = volume;
     this.changed = changed;
+    this.presentationChanged = presentationChanged;
     this.notify = notify;
     this.downloaded = downloaded;
     this.remember = remember;
@@ -309,6 +310,7 @@ export class Player {
   status(text) {
     el("track-detail").textContent = text || "Antenna";
     this.stationLink.hidden = true;
+    this.presentationChanged();
   }
 
   stationUnavailable() {
@@ -453,6 +455,7 @@ export class Player {
     if (navigator.mediaSession) navigator.mediaSession.playbackState = playing ? "playing" : this.track ? "paused" : "none";
     this.updateTime();
     this.changed(this.track, playing, this.pendingChip?.track);
+    this.presentationChanged();
   }
 
   updateTime() {
