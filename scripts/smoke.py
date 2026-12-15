@@ -495,10 +495,14 @@ def library_and_offline_reader(browser, base):
     radio = context.new_page()
     radio.goto(base + "#stations")
     expect(radio.get_by_role("heading", name="Discover radio")).to_be_visible()
-    radio.wait_for_function("async () => (await navigator.serviceWorker.getRegistration())?.active?.state === 'activated'")
+    worker_controlling_page = "navigator.serviceWorker.controller?.state === 'activated'"
+    radio.wait_for_function(worker_controlling_page)
     reader = context.new_page()
-    reader.goto(f"{base}?{urlencode({'feed':feed})}#signals")
-    reader.wait_for_function("navigator.serviceWorker.controller !== null")
+    reader.goto(f"{base}?{urlencode({'feed':feed})}#signals", wait_until="domcontentloaded")
+    # Give a newly opened tab a controlled navigation before the offline checks.
+    if reader.evaluate("navigator.serviceWorker.controller === null"):
+        reader.reload(wait_until="domcontentloaded")
+    reader.wait_for_function(worker_controlling_page)
     expect(reader.get_by_role("heading", name="Shared Fixture", exact=True)).to_be_visible()
     reader.get_by_role("button", name="Follow", exact=True).click()
     expect(reader.get_by_role("button", name="Unfollow", exact=True)).to_be_visible()
